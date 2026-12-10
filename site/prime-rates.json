@@ -1,9 +1,14 @@
 {
   "source": "https://www.hkma.gov.hk/media/eng/doc/market-data-and-statistics/monthly-statistical-bulletin/T060401.xls",
-  "updatedAt": "2026-09-30",
-  "checkedAt": "2026-12-10",
-  "checkedTime": "23:20",
+  "updatedAt": "2026-12-11",
+  "checkedAt": "2026-12-11",
+  "checkedTime": "02:02",
   "rates": [
+    {
+      "effective": "2026-12-11",
+      "rate": 5.125,
+      "source": "HSBC"
+    },
     {
       "effective": "2025-10-31",
       "rate": 5
@@ -771,8 +776,10 @@
   ],
   "crossCheck": {
     "source": "https://www.hsbc.com.hk/investments/market-information/hk/lending-rate/",
-    "status": "match",
-    "currentRate": 5,
-    "notes": []
+    "status": "supplemented",
+    "currentRate": 5.125,
+    "notes": [
+      "Added 1 newer change(s) from HSBC not yet in the HKMA table: 5.125% from 2026-12-11."
+    ]
   }
 }
