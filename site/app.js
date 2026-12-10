@@ -1,7 +1,7 @@
 import { calculateInterest, mergeRatePeriods } from './calc.js?v=__BUILD__';
 import {
   $, money, fmtDate, fmtRate, parseNumber, isIsoDate, link, row, copyLink, wireSteppers,
-  autoFitText, flash, todayIso,
+  autoFitText, flash, todayIso, segValue, fetchData, loadHiborLatest, staleSwitch, errorBox, formatOnBlur,
 } from './shared.js?v=__BUILD__';
 import { saveCalculation, renderSaved, recordRecent, renderRecent } from './saved.js?v=__BUILD__';
 import { setupCashFlows, addEventRow, updatePaymentFields, readEventRows } from './cash-flows.js?v=__BUILD__';
@@ -9,7 +9,7 @@ import { setupInterestExports } from './interest-exports.js?v=__BUILD__';
 import {
   fmtRateWithSpread, periodNote, formula, BASES, COMPOUNDINGS, PERIOD_NAME, compoundingLabel, KIND_LABEL, ALLOCATIONS,
   ROUNDINGS, SOURCES, hasSpread, CURRENCIES, defaultCurrency, CROSS_CHECK, HSBC_PAGE, crossCheckTick, FIXED_FROM,
-  isFixed, fmtPct, kindLabel, rateBasisLabel, DAYS_COUNTED, daysCountedText,
+  isFixed, fmtPct, kindLabel, rateBasisLabel, DAYS_COUNTED, daysCountedText, allocationText, accruesIntoPrincipal,
 } from './interest-text.js?v=__BUILD__';
 import { activeTab, registerQuery } from './tabs.js?v=__BUILD__';
 import { setupSegments, setupDetails, setupScrollFades } from './ui-motion.js?v=__BUILD__';
@@ -36,13 +36,7 @@ Object.defineProperty($('compounding'), 'value', {
     if (v !== 'none') $('compoundType').value = v;
   },
 });
-for (const id of ['daysCounted', 'basis', 'rows', 'rounding', 'compoundDates', 'allocation']) {
-  const group = $(id);
-  Object.defineProperty(group, 'value', {
-    get: () => group.querySelector('input:checked').value,
-    set: (v) => { group.querySelector(`input[value="${v}"]`).checked = true; },
-  });
-}
+segValue('daysCounted', 'basis', 'rows', 'rounding', 'compoundDates', 'allocation');
 let currencyChosen = false; // the user picked a currency themselves
 const currentCurrency = () =>
   $('currency').value === 'other' ? $('customCur').value.trim() : CURRENCIES[$('currency').value];
@@ -119,9 +113,7 @@ const currentSource = () => document.querySelector('input[name="source"]:checked
 async function loadRates() {
   await Promise.all(
     Object.entries(SOURCES).map(async ([key, { file }]) => {
-      const res = await fetch(file, { cache: 'no-cache' });
-      if (!res.ok) throw new Error(`Could not load ${file} (HTTP ${res.status})`);
-      rateData[key] = await res.json();
+      rateData[key] = await fetchData(file);
     }),
   );
   renderAsAt();
@@ -135,15 +127,8 @@ async function loadRates() {
 async function renderLatestRates() {
   const today = todayIso();
   const inForce = (rates) => rates?.find((r) => r.effective <= today);
-  const hibor = async (file) => {
-    try {
-      const res = await fetch(file, { cache: 'no-cache' });
-      return res.ok ? inForce((await res.json()).rates) : null;
-    } catch {
-      return null; // optional: the other rates still show
-    }
-  };
-  const [h1, h3] = await Promise.all([hibor('hibor.json'), hibor('hibor-3m.json')]);
+  // HIBOR: just the newest fixings (hibor-latest.json), not the full histories; optional, the other rates still show
+  const { '1m': h1, '3m': h3 } = await loadHiborLatest();
   // Each rate shows on the tabs that use it (data-tabs; style.css hides the rest)
   const items = [
     ['Judgment debt', inForce(rateData.judgment?.rates), 'interest'],
@@ -263,10 +248,7 @@ function renderSwitchedRateCard(r) {
   $('rateSource').replaceChildren(...lines);
 }
 
-function showError(msg) {
-  $('error').textContent = msg;
-  $('error').hidden = !msg;
-}
+const showError = errorBox('error');
 
 function warning(text) {
   const p = document.createElement('p');
@@ -293,7 +275,7 @@ const printInputItems = (r) => [
     ? [['Principal added later', String(r.additions.length + r.ignoredAdditions.length)]]
     : []),
   ...(r.payments.length || r.ignoredPayments.length
-    ? [['Payments', `${r.payments.length + r.ignoredPayments.length} (${ALLOCATIONS[r.allocation].toLowerCase()})`]]
+    ? [['Payments', `${r.payments.length + r.ignoredPayments.length} (${allocationText(r).toLowerCase()})`]]
     : []),
   ...(isFixed(r) ? [] : [['Rates as at', fmtDate(asAt(r.source))]]),
   ['Calculated on', fmtDate(new Date().toLocaleDateString('en-CA'))],
@@ -389,7 +371,7 @@ function render(r) {
   $('paymentsResult').hidden = !hasPayments;
   $('outstandingLine').textContent = hasPayments
     ? `Outstanding: principal ${money.format(r.outstandingPrincipal)} + unpaid interest ${money.format(r.outstandingInterest)} ` +
-      `= ${money.format(r.totalDue)}. Payments applied ${ALLOCATIONS[r.allocation].toLowerCase()}.`
+      `= ${money.format(r.totalDue)}. Payments applied ${allocationText(r).toLowerCase()}.`
     : '';
   $('paymentsTable').replaceChildren(
     ...r.payments.map((p) =>
@@ -472,16 +454,26 @@ function writeQuery(r) {
 let lastQuery = '';
 registerQuery('interest', () => lastQuery);
 
+// A link's value is one of an object's own keys ("toString" in {} is true, and isn't a choice)
+const has = (obj, key) => key != null && Object.hasOwn(obj, key);
+const safeDecode = (s) => {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s; // a stray % in a hand-edited link
+  }
+};
+
 function readQuery() {
   const q = new URLSearchParams(location.search);
   const src = q.get('src');
-  if (src in SOURCES || src === 'fixed') document.querySelector(`input[name="source"][value="${src}"]`).checked = true;
+  if (has(SOURCES, src) || src === 'fixed') document.querySelector(`input[name="source"][value="${src}"]`).checked = true;
   const p = Number(q.get('p'));
   if (q.has('p') && Number.isFinite(p)) $('principal').value = money.format(p);
   if (isIsoDate(q.get('from'))) $('start').value = q.get('from');
   if (isIsoDate(q.get('to'))) $('end').value = q.get('to');
-  if (q.get('basis') in BASES) $('basis').value = q.get('basis');
-  if (q.get('round') in ROUNDINGS) $('rounding').value = q.get('round');
+  if (has(BASES, q.get('basis'))) $('basis').value = q.get('basis');
+  if (has(ROUNDINGS, q.get('round'))) $('rounding').value = q.get('round');
   if (q.get('rows') === 'rate') $('rows').value = 'rate';
   if (q.get('incl') === '0') $('daysCounted').value = 'excl';
   const cur = q.get('cur') ?? '';
@@ -489,7 +481,7 @@ function readQuery() {
     $('currency').value = 'other';
     $('customCur').value = cur.slice(6, 14);
     currencyChosen = true;
-  } else if (cur in CURRENCIES) {
+  } else if (has(CURRENCIES, cur)) {
     $('currency').value = cur;
     currencyChosen = true;
   }
@@ -501,18 +493,18 @@ function readQuery() {
   }
   for (const item of (q.get('add') ?? '').split(',').filter(Boolean)) {
     const [date, amount, label = ''] = item.split(':');
-    if (isIsoDate(date) && Number(amount) > 0) addEventRow('addition', date, Number(amount), decodeURIComponent(label));
+    if (isIsoDate(date) && Number(amount) > 0) addEventRow('addition', date, Number(amount), safeDecode(label));
   }
-  if (q.get('alloc') in ALLOCATIONS) $('allocation').value = q.get('alloc');
+  if (has(ALLOCATIONS, q.get('alloc'))) $('allocation').value = q.get('alloc');
   if ($('paymentRows').children.length || $('additionRows').children.length) $('cashFlows').open = true;
   // Advanced settings: open the section if the link uses them
-  if (q.get('comp') in COMPOUNDINGS) $('compounding').value = q.get('comp');
+  if (has(COMPOUNDINGS, q.get('comp'))) $('compounding').value = q.get('comp');
   if (q.get('cdates') === 'calendar') $('compoundDates').value = 'calendar';
   if (isIsoDate(q.get('sw'))) {
     $('switchOn').checked = true;
     $('switchDate').value = q.get('sw');
     const src2 = q.get('src2');
-    if (src2 in SOURCES || src2 === 'fixed') document.querySelector(`input[name="source2"][value="${src2}"]`).checked = true;
+    if (has(SOURCES, src2) || src2 === 'fixed') document.querySelector(`input[name="source2"][value="${src2}"]`).checked = true;
     const s2 = Number(q.get('spread2'));
     if (q.has('spread2') && Number.isFinite(s2)) $('spread2').value = String(s2);
     const f2 = Number(q.get('rate2'));
@@ -526,7 +518,6 @@ function readQuery() {
     (q.get('basis') && q.get('basis') !== 'act/act') ||
     (q.get('round') && q.get('round') !== 'total') ||
     q.get('rows') === 'rate' ||
-    q.get('incl') === '1' ||
     currencyChosen;
   if (nonDefault) $('advanced').open = true;
   const rate = Number(q.get('rate'));
@@ -545,7 +536,8 @@ function showSourceFields() {
   $('compoundType').hidden = !compoundOn();
   $('compoundDatesField').hidden = !PERIOD_NAME[$('compounding').value];
   // Daily / continuous: interest joins the principal as it accrues, so there is none to add at the rate change
-  $('switchCapField').hidden = ['daily', 'continuous'].includes($('compounding').value);
+  $('switchCapField').hidden = accruesIntoPrincipal($('compounding').value);
+  updatePaymentFields(); // the payment order applies only when interest can be left unpaid
   if (!currencyChosen) $('currency').value = defaultCurrency(currentSource());
   $('customCur').hidden = $('currency').value !== 'other';
   // Others with nothing typed yet: no symbol at all ("Principal", "Amount")
@@ -628,12 +620,12 @@ document.querySelectorAll('button.sort').forEach((btn) =>
 // Keep the rate table expanded when printing with the browser (Ctrl/Cmd+P)
 let detailsWasOpen = false;
 window.addEventListener('beforeprint', () => {
-  const details = document.querySelector('details');
+  const details = $('rateCard');
   detailsWasOpen = details.open;
   details.open = true;
 });
 window.addEventListener('afterprint', () => {
-  document.querySelector('details').open = detailsWasOpen;
+  $('rateCard').open = detailsWasOpen;
 });
 
 document.querySelectorAll('input[name="source2"]').forEach((el) => el.addEventListener('change', showSourceFields));
@@ -643,15 +635,7 @@ $('compounding').addEventListener('change', showSourceFields);
 // ---- Form ----
 
 // Results only change when Calculate is pressed. Editing any input afterwards just marks the results as out of date.
-function setStale(stale) {
-  $('results').classList.toggle('stale', stale);
-  $('staleNote').hidden = !stale;
-  // Downloads and Save would use the old results: off until Calculate is pressed again
-  for (const id of ['docx', 'pdf', 'xlsx', 'save']) {
-    $(id).disabled = stale;
-    $(id).title = stale ? 'Inputs changed: press Calculate first' : '';
-  }
-}
+const setStale = staleSwitch('results', 'staleNote', ['docx', 'pdf', 'xlsx', 'save']);
 const markStale = () => {
   if (lastResult) setStale(true);
 };
@@ -672,15 +656,18 @@ document.querySelectorAll('input[name="source"]').forEach((el) =>
   }),
 );
 // Show the principal as xxx,xxx.xx once the user leaves the field
-$('principal').addEventListener('blur', () => {
-  const n = parseNumber($('principal').value);
-  if ($('principal').value.trim() && Number.isFinite(n)) $('principal').value = money.format(n);
-});
+formatOnBlur($('principal'));
 
 // +1 / -1 buttons for the spread and fixed rates (the fixed rate never goes below 0)
 wireSteppers($('form'), () => markStale());
 
 $('relevantOnly').addEventListener('change', renderRateTable);
+
+// Any error on Calculate hides the previous results, so no out-of-date figures are left on screen next to it
+function fail(msg) {
+  clearResults();
+  showError(msg);
+}
 
 $('form').addEventListener('submit', (e) => {
   e.preventDefault();
@@ -696,11 +683,10 @@ $('form').addEventListener('submit', (e) => {
   const allocation = $('allocation').value;
   const compounding = $('compounding').value;
   const compoundDates = $('compoundDates').value;
-  // The end date doesn't earn interest, so the same start and end date would cover no days at all
+  // With the end date excluded (it doesn't earn interest), the same start and end date would cover no days at all
   const inclusive = $('daysCounted').value === 'incl';
   if (start && start === end && !inclusive) {
-    clearResults();
-    return showError('The end date is the same as the start date, so there is no period to charge interest on. ' +
+    return fail('The end date is the same as the start date, so there is no period to charge interest on. ' +
       'Choose a later end date (the end date itself doesn’t earn interest).');
   }
 
@@ -711,10 +697,10 @@ $('form').addEventListener('submit', (e) => {
     const source2 = currentSource2();
     const spread2 = hasSpread(source2) ? parseNumber($('spread2').value || '0') : 0;
     const fixed2 = source2 === 'fixed' ? parseNumber($('fixedRate2').value) : null;
-    if (!date) return showError('Please enter the date the new rate applies from.');
-    if (!Number.isFinite(spread2)) return showError('Please enter a valid spread for the new rate.');
-    if (source2 === 'fixed' && !Number.isFinite(fixed2)) return showError('Please enter a valid fixed rate for the new rate.');
-    if (source2 !== 'fixed' && !rateData[source2]) return showError('Interest rates have not loaded yet.');
+    if (!date) return fail('Please enter the date the new rate applies from.');
+    if (!Number.isFinite(spread2)) return fail('Please enter a valid spread for the new rate.');
+    if (source2 === 'fixed' && !Number.isFinite(fixed2)) return fail('Please enter a valid fixed rate for the new rate.');
+    if (source2 !== 'fixed' && !rateData[source2]) return fail('Interest rates have not loaded yet.');
     switchTo = { date, source: source2, spread: spread2, fixedRate: fixed2, capitalise: $('switchCap').checked };
   }
   let payments;
@@ -723,17 +709,17 @@ $('form').addEventListener('submit', (e) => {
     additions = readEventRows('addition');
     payments = readEventRows('payment');
   } catch (err) {
-    return showError(err.message);
+    return fail(err.message);
   }
 
-  if (!$('principal').value.trim() || !Number.isFinite(principal)) return showError('Please enter a valid principal amount.');
-  if (!start) return showError('Please enter a valid start date.');
-  if (!end) return showError('Please enter a valid end date.');
-  if (!Number.isFinite(spread)) return showError('Please enter a valid spread, e.g. 2 for prime + 2%.');
+  if (!$('principal').value.trim() || !(principal > 0)) return fail('Please enter a principal amount above 0.');
+  if (!start) return fail('Please enter a valid start date.');
+  if (!end) return fail('Please enter a valid end date.');
+  if (!Number.isFinite(spread)) return fail('Please enter a valid spread, e.g. 2 for prime + 2%.');
   if (source === 'fixed' && (!$('fixedRate').value.trim() || !Number.isFinite(fixedRate))) {
-    return showError('Please enter a valid fixed rate, e.g. 8 for 8% p.a.');
+    return fail('Please enter a valid fixed rate, e.g. 8 for 8% p.a.');
   }
-  if (source !== 'fixed' && !rateData[source]) return showError('Interest rates have not loaded yet.');
+  if (source !== 'fixed' && !rateData[source]) return fail('Interest rates have not loaded yet.');
   // With a switch, one combined table carries each part's own spread; the calculation's spread is then 0
   const rateTable = switchTo
     ? switchedRateTable(
@@ -753,9 +739,7 @@ $('form').addEventListener('submit', (e) => {
 
   const currency = currentCurrency();
   if (!currency) {
-    clearResults();
-    showError('Enter a currency symbol or code (Advanced settings), e.g. S$ or SGD.');
-    return;
+    return fail('Enter a currency symbol or code (Advanced settings), e.g. S$ or SGD.');
   }
   try {
     const result = calculateInterest({ ...calcInput, compounding, compoundDates });
@@ -796,8 +780,7 @@ $('form').addEventListener('submit', (e) => {
     render(lastResult);
     setStale(false);
   } catch (err) {
-    clearResults();
-    showError(err.message);
+    fail(err.message);
   }
 });
 
@@ -838,4 +821,5 @@ loadRates()
 
 autoFitText(document.querySelector('#panel-interest .summary')); // very large amounts shrink to fit their box
 
-setupCashFlows({ onChange: markStale, currency: currentCurrency });
+setupCashFlows({ onChange: markStale, currency: currentCurrency, allocationApplies: () => !accruesIntoPrincipal($('compounding').value) });
+updatePaymentFields(); // again, now it knows whether the payment order applies (a link may set daily compounding)

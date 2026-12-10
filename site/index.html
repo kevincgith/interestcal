@@ -479,6 +479,7 @@
           <div><dt>Loan ends</dt><dd id="mEnds"></dd></div>
         </dl>
         <p id="mRateLine" class="verified"></p>
+        <p id="mLastLine" class="verified" hidden></p>
         <p id="mSavedLine" class="verified" hidden></p>
 
         <h2 class="m-section">Compare plans</h2>
@@ -818,6 +819,13 @@
         </div>
         <div class="exports">
           <div class="action-row">
+            <span class="action-label">Download</span>
+            <div class="btn-group" role="group" aria-label="Download">
+              <button type="button" id="tPdf" class="secondary" aria-label="Download PDF">PDF</button>
+              <button type="button" id="tXlsx" class="secondary" aria-label="Download Excel">Excel</button>
+            </div>
+          </div>
+          <div class="action-row">
             <div class="btn-group" role="group" aria-label="Link and save">
               <button type="button" id="tShare" class="secondary">Copy link</button>
               <button type="button" id="tSave" class="secondary">Save</button>
@@ -900,6 +908,13 @@
         </dl>
         <p id="iSentence" class="verified"></p>
         <div class="exports">
+          <div class="action-row">
+            <span class="action-label">Download</span>
+            <div class="btn-group" role="group" aria-label="Download">
+              <button type="button" id="iPdf" class="secondary" aria-label="Download PDF">PDF</button>
+              <button type="button" id="iXlsx" class="secondary" aria-label="Download Excel">Excel</button>
+            </div>
+          </div>
           <div class="action-row">
             <div class="btn-group" role="group" aria-label="Link and save">
               <button type="button" id="iShare" class="secondary">Copy link</button>

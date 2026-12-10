@@ -10,6 +10,8 @@
 //   - PV (1+i)^n + PMT (1 + i·due) ((1+i)^n − 1) / i + FV = 0, due = 1 when payments are at the start of each
 //     period, else 0. At i = 0: PV + PMT·n + FV = 0.
 
+import { findRoots, closestToZero } from './roots.js';
+
 export const PAYMENT_FREQUENCIES = { monthly: 12, quarterly: 4, 'half-yearly': 2, yearly: 1 };
 export const TVM_KEYS = ['n', 'rate', 'pv', 'pmt', 'fv'];
 const MAX_N = 6000;
@@ -101,31 +103,10 @@ export function solveTvm({ solve, n, rate, pv = 0, pmt = 0, fv = 0, py, cy = py,
 }
 
 // The rate a period where f changes sign, closest to 0: scan −99% to 100% a period, then bisect
+const PERIOD_GRID = Array.from({ length: 1991 }, (_, k) => (k === 990 ? 0 : -0.99 + k * 0.001));
 function solvePeriodRate(f) {
-  const grid = [];
-  for (let x = -0.99; x <= 1.0000001; x += 0.001) grid.push(Math.abs(x) < 1e-12 ? 0 : x);
-  const roots = [];
-  let prev = null;
-  for (const x of grid) {
-    const y = f(x);
-    if (!Number.isFinite(y)) {
-      prev = null;
-      continue;
-    }
-    if (y === 0) roots.push(x);
-    else if (prev && prev.y !== 0 && Math.sign(prev.y) !== Math.sign(y)) {
-      let [lo, hi, ylo] = [prev.x, x, prev.y];
-      for (let k = 0; k < 200 && hi - lo > 1e-16; k++) {
-        const mid = (lo + hi) / 2;
-        const ym = f(mid);
-        if (Math.sign(ym) === Math.sign(ylo)) [lo, ylo] = [mid, ym];
-        else hi = mid;
-      }
-      roots.push((lo + hi) / 2);
-    }
-    prev = { x, y };
-  }
-  return roots.length ? roots.reduce((best, r) => (Math.abs(r) < Math.abs(best) ? r : best)) : null;
+  const roots = findRoots(f, PERIOD_GRID);
+  return roots.length ? closestToZero(roots) : null;
 }
 
 /**

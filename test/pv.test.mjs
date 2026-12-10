@@ -279,3 +279,13 @@ test('periods: repeating cash flows go one per period; errors', () => {
   assert.throws(() => p([{ period: 1, amount: 1, times: 0 }]), /number of times/);
   assert.throws(() => presentValue({ timing: 'periods', periodLength: 'week', rate: 5, flows: [{ period: 1, amount: 1 }] }), /Unknown period length/);
 });
+
+test('simple discounting before the valuation date grows the amount at simple interest, matching its working', () => {
+  const r = presentValue({ valuation: '2026-01-01', rate: 10, compounding: 'simple', flows: [{ date: '2025-01-01', amount: 100 }] });
+  assert.ok(Math.abs(r.rows[0].df - 1.1) < 1e-12);
+  assert.equal(r.total, 110);
+  assert.equal(pvWorking(r, r.rows[0], { money: (n) => n.toFixed(2), rate: (x) => `${(x * 100).toFixed(3)}%` }), '100.00 × (1 + 10.000% × 365 ÷ 365)');
+  // A long time before, at a positive rate, is fine (it used to be refused as a rate "too far below zero")
+  const long = presentValue({ valuation: '2026-01-01', rate: 5, compounding: 'simple', basis: 'act/365', flows: [{ date: '1996-01-01', amount: 100 }] });
+  assert.ok(long.rows[0].df > 2.4 && long.rows[0].df < 2.6);
+});

@@ -5,14 +5,17 @@ on:
 
 permissions:
   contents: write # lets the job push re-copied vendor files to Dependabot's PR branch
+  statuses: write # and report this job's result on that pushed commit
 
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
+      # Dependabot's PRs check out their branch (same repository) so the re-copied vendor files can be pushed to it;
+      # every other PR, forks included, is tested as the PR's own merge commit (the default ref)
       - uses: actions/checkout@v7
         with:
-          ref: ${{ github.head_ref }}
+          ref: ${{ github.actor == 'dependabot[bot]' && github.head_ref || '' }}
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -21,6 +24,7 @@ jobs:
 
       # Dependabot bumps the libraries in node_modules; the site serves copies in site/vendor, so refresh them.
       - name: Re-copy export libraries (Dependabot PRs)
+        id: recopy
         if: github.actor == 'dependabot[bot]'
         run: |
           npm run vendor
@@ -29,6 +33,7 @@ jobs:
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git commit -am "Re-copy updated export libraries into site/vendor"
             git push
+            echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           fi
 
       - run: npm test
@@ -47,3 +52,14 @@ jobs:
           name: playwright-report
           path: test-results/
           retention-days: 7
+
+      # A push made with this job's token doesn't start another run, so the pushed commit would show no test result:
+      # report this job's, which tested exactly that content
+      - name: Report the result on the re-copied commit
+        if: always() && steps.recopy.outputs.sha
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/${{ github.repository }}/statuses/${{ steps.recopy.outputs.sha }}" \
+            -f state=${{ job.status == 'success' && 'success' || 'failure' }} -f context=test \
+            -f description="Unit and browser tests (run before the re-copy was pushed)"

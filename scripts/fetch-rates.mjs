@@ -10,6 +10,18 @@ import {
   HIBOR_URL, HIBOR_TENORS, HIBOR_HISTORY_START, HKAB_PAGE, hkabUrl, parseHiborJson, parseHkabJson, mergeHibor,
 } from './parse-hibor.mjs';
 import { updateCpi } from './update-cpi.mjs';
+import { writeHiborLatest } from './hibor-latest.mjs';
+
+// When each file was last fully confirmed against its source: { "rates.json": { checkedAt, checkedTime }, ... } in
+// site/checked.json. It is not committed (a new check time alone isn't a change worth a commit and a redeploy): the
+// workflow fetches the live copy before this runs and deploys the new one with the site.
+const CHECKED_FILE = new URL('../site/checked.json', import.meta.url);
+let checked = {};
+try {
+  checked = JSON.parse(await readFile(CHECKED_FILE, 'utf8'));
+} catch {}
+const hkNow = new Date(Date.now() + 8 * 3600e3).toISOString(); // Hong Kong time (UTC+8, no daylight saving)
+const confirmedNow = { checkedAt: hkNow.slice(0, 10), checkedTime: hkNow.slice(11, 16) };
 
 // Older HIBOR pages (newest first, 100 per page), shared by both tenors within a run
 const hiborPages = new Map();
@@ -180,26 +192,19 @@ async function update(source) {
   validateRates(rates, source.validate);
 
   const latest = `${rates.length} rates, latest ${rates[0].effective} @ ${rates[0].rate}%`;
-  const hkNow = new Date(Date.now() + 8 * 3600e3).toISOString(); // Hong Kong time (UTC+8, no daylight saving)
-  const today = hkNow.slice(0, 10);
-  const time = hkNow.slice(11, 16);
+  const today = confirmedNow.checkedAt;
   const content = { rates, ...meta };
   const changed = !previous ||
     JSON.stringify({ rates: previous.rates, crossCheck: previous.crossCheck }) !==
       JSON.stringify({ rates: content.rates, crossCheck: content.crossCheck });
 
-  // updatedAt: when the rates last changed. checkedAt / checkedTime: the Hong Kong date and time (HH:MM) they were last
-  // fully confirmed against the source (only advanced when every check passed, so the page never claims a check that
-  // did not happen).
-  const data = {
-    source: url,
-    updatedAt: changed ? today : previous.updatedAt,
-    checkedAt: warnings.length ? (previous?.checkedAt ?? previous?.updatedAt ?? today) : today,
-    ...(warnings.length ? (previous?.checkedTime ? { checkedTime: previous.checkedTime } : {}) : { checkedTime: time }),
-    ...content,
-  };
+  // updatedAt: when the rates last changed. The check time (checked.json) only advances when every check passed, so
+  // the page never claims a check that did not happen.
+  const data = { source: url, updatedAt: changed ? today : previous.updatedAt, ...content };
   await writeFile(file, (source.compact ? JSON.stringify(data) : JSON.stringify(data, null, 2)) + '\n');
-  console.log(`${name}: ${changed ? 'updated' : 'no change'} (${latest}), checked ${data.checkedAt}${data.checkedTime ? ` ${data.checkedTime} HKT` : ''}.`);
+  if (!warnings.length) checked[out] = confirmedNow;
+  const shown = checked[out] ?? { checkedAt: data.updatedAt };
+  console.log(`${name}: ${changed ? 'updated' : 'no change'} (${latest}), checked ${shown.checkedAt}${shown.checkedTime ? ` ${shown.checkedTime} HKT` : ''}.`);
   if (meta.crossCheck) console.log(`${name}: HSBC cross-check ${meta.crossCheck.status}.`);
   if (warnings.length || notes.length) throw Object.assign(new Error([...warnings, ...notes].join('\n  ')), { saved: true });
 }
@@ -220,7 +225,10 @@ for (const source of SOURCES) {
 // HK inflation (Composite CPI, the full history from C&SD): only used by the Inflation tab, so an outage is a warning
 // and the saved figures stay
 try {
-  await updateCpi();
+  checked['cpi.json'] = (await updateCpi()).checked;
 } catch (err) {
   console.log(`::warning::HK CPI: not updated - ${err.message}`);
 }
+
+await writeHiborLatest();
+await writeFile(CHECKED_FILE, `${JSON.stringify(checked)}\n`);

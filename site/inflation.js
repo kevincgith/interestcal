@@ -10,7 +10,8 @@
 // the amount can be at either end: then -> now (value = amount × CPI(to) ÷ CPI(from)) or, with back, now -> then
 // (value = amount × CPI(from) ÷ CPI(to), what the later amount was worth earlier).
 
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+import { MONTHS } from './shared.js?v=__BUILD__';
+
 /** "2026-08" -> "Aug 2026" */
 export const monthName = (m) => `${MONTHS[Number(m.slice(5, 7)) - 1]} ${m.slice(0, 4)}`;
 export const monthsBetween = (a, b) => (Number(b.slice(0, 4)) - Number(a.slice(0, 4))) * 12 + Number(b.slice(5, 7)) - Number(a.slice(5, 7));

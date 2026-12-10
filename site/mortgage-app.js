@@ -1,13 +1,15 @@
 // Mortgage tab: inputs, results, schedule, exports and shareable links.
-import { mortgageSummary, mortgageRates, comparePlans, yearlySummary, effectiveRate, mortgageLine } from './mortgage.js?v=__BUILD__';
+import {
+  mortgageSummary, mortgageRates, comparePlans, yearlySummary, effectiveRate, mortgageLine, rebateAmount,
+} from './mortgage.js?v=__BUILD__';
 import { buildMortgagePdf, buildMortgageWorkbook } from './mortgage-export.js?v=__BUILD__';
 import { renderRateChart } from './rate-chart.js?v=__BUILD__';
 import {
   $, money, fmtDate, parseNumber, isIsoDate, todayIso, row, download, loadXlsx, loadPdf, busy, copyLink,
-  wireSteppers, autoFitText, flash, segValue, setSteps,
+  wireSteppers, autoFitText, flash, segValue, setSteps, fetchData, loadHiborLatest, staleSwitch, errorBox, formatOnBlur,
 } from './shared.js?v=__BUILD__';
 import { saveCalculation, recordRecent } from './saved.js?v=__BUILD__';
-import { activeTab, registerQuery } from './tabs.js?v=__BUILD__';
+import { activeTab, registerQuery, whenShown } from './tabs.js?v=__BUILD__';
 
 const TYPES = { prime: 'Prime-based', hibor: 'HIBOR-based', fixed: 'Fixed rate' };
 // Segmented controls read like the dropdowns they replaced
@@ -30,26 +32,22 @@ const rate3 = (r) => `${(r * 100).toFixed(3)}%`;
 const pct = (n) => `${Number(n.toFixed(4)).toLocaleString('en', { minimumFractionDigits: 2, maximumFractionDigits: 4 })}%`;
 
 let prime = null; // HSBC prime rate history (prime-rates.json)
+let primeError = null; // why it didn't load, shown when a plan needs it
 const hibor = {}; // HIBOR history by tenor ('1m' -> hibor.json, '3m' -> hibor-3m.json), loaded when first needed
 let hiborEdited = false; // once the user types their own current HIBOR, switching tenor no longer overwrites it
 const TENOR_NAME = { '1m': '1-month', '3m': '3-month' };
 const currentTenor = () => $('mTenor').value;
 
-async function loadHibor(tenor) {
-  if (tenor in hibor) return hibor[tenor];
-  try {
-    const res = await fetch(tenor === '1m' ? 'hibor.json' : `hibor-${tenor}.json`, { cache: 'no-cache' });
-    hibor[tenor] = res.ok ? await res.json() : null;
-  } catch {
-    hibor[tenor] = null; // optional: the current-HIBOR box can be filled in by hand
-  }
+// The full history (about 300 KB) is only loaded for a HIBOR calculation or the rate history chart. Optional: null if it
+// can't be loaded (the current-HIBOR box can be filled in by hand)
+function loadHibor(tenor) {
+  hibor[tenor] ??= fetchData(tenor === '1m' ? 'hibor.json' : `hibor-${tenor}.json`).catch(() => null);
   return hibor[tenor];
 }
 
 // Fill the current-HIBOR box with the latest fixing for the tenor (unless the user has typed their own)
 async function prefillHibor() {
-  const data = await loadHibor(currentTenor());
-  const latest = data?.rates?.[0];
+  const latest = (await loadHiborLatest())[currentTenor()];
   if (latest && !hiborEdited) {
     $('mHibor').value = String(latest.rate);
     $('mHibor').defaultValue = String(latest.rate);
@@ -62,10 +60,7 @@ registerQuery('mortgage', () => lastQuery);
 
 const currentType = () => document.querySelector('input[name="mtype"]:checked').value;
 
-function showError(msg) {
-  $('mError').textContent = msg;
-  $('mError').hidden = !msg;
-}
+const showError = errorBox('mError');
 
 // ---- Live helper lines (not results): loan from price x LTV, and today's rate for the chosen type ----
 
@@ -135,10 +130,7 @@ function addExtraRow(date = '', amount = '') {
     value: amount === '' ? '' : money.format(amount),
   });
   a.setAttribute('aria-label', 'Extra repayment amount');
-  a.addEventListener('blur', () => {
-    const n = parseNumber(a.value);
-    if (a.value.trim() && Number.isFinite(n)) a.value = money.format(n);
-  });
+  formatOnBlur(a);
   const remove = Object.assign(document.createElement('button'), { type: 'button', className: 'secondary remove', textContent: '×' });
   remove.setAttribute('aria-label', 'Remove extra repayment');
   remove.addEventListener('click', () => {
@@ -167,15 +159,7 @@ function readExtras() {
 
 // ---- Stale results: only Calculate updates them ----
 
-function setStale(stale) {
-  $('mResults').classList.toggle('stale', stale);
-  $('mStale').hidden = !stale;
-  // Downloads and Save would use the old results: off until Calculate is pressed again
-  for (const id of ['mPdf', 'mXlsx', 'mSave']) {
-    $(id).disabled = stale;
-    $(id).title = stale ? 'Inputs changed: press Calculate first' : '';
-  }
-}
+const setStale = staleSwitch('mResults', 'mStale', ['mPdf', 'mXlsx', 'mSave']);
 const markStale = () => {
   if (last) setStale(true);
 };
@@ -208,10 +192,11 @@ function planParams(type) {
   const num = (id) => ($(id).value.trim() === '' ? NaN : parseNumber($(id).value));
   const params = { type };
   if (type === 'prime') params.discount = num('mDiscount');
-  if (type === 'hibor') Object.assign(params, { hibor: num('mHibor'), margin: num('mMargin'), capDiscount: num('mCap'), tenor: currentTenor() });
+  // hiborOwn: the user typed the HIBOR, so it applies from the first reset after the latest fixing
+  if (type === 'hibor') Object.assign(params, { hibor: num('mHibor'), margin: num('mMargin'), capDiscount: num('mCap'), tenor: currentTenor(), hiborOwn: hiborEdited });
   if (type === 'fixed') params.fixedRate = num('mFixed');
   for (const [k, v] of Object.entries(params)) {
-    if (k !== 'type' && k !== 'tenor' && !Number.isFinite(v)) {
+    if (k !== 'type' && k !== 'tenor' && k !== 'hiborOwn' && !Number.isFinite(v)) {
       throw new Error(k === 'hibor' ? 'Please enter the current HIBOR.' : `Please enter a valid rate for the ${TYPES[type].toLowerCase()} plan.`);
     }
   }
@@ -222,7 +207,7 @@ function planParams(type) {
   }
   params.rebatePct = parseNumber($(REBATE_FIELD[type]).value || '0');
   if (!(params.rebatePct >= 0 && params.rebatePct < 20)) throw new Error('Cash rebate must be between 0 and 20% of the loan.');
-  if (type !== 'fixed' && !prime) throw new Error('Prime rates have not loaded yet.');
+  if (type !== 'fixed' && !prime) throw new Error(primeError ?? 'Prime rates have not loaded yet.');
   return params;
 }
 
@@ -285,7 +270,7 @@ $('mform').addEventListener('submit', async (e) => {
       : '';
     const planRates = await Promise.all(inputs.plans.map(async (pl) => ({ key: pl.type, rates: (await ratesFor(pl, inputs)).rates, rebatePct: pl.rebatePct })));
     const compare = comparePlans(base, planRates).map((c) => ({ ...c, label: planLabel(inputs.plans.find((pl) => pl.type === c.key)) }));
-    const rebate = Math.round(summary.loan * p.rebatePct) / 100;
+    const rebate = rebateAmount(summary.loan, p.rebatePct);
     last = {
       ...summary,
       inputs,
@@ -389,8 +374,19 @@ function resultLines(m) {
         ` and end the loan ${duration(m.monthsSaved)} earlier.`
       : '',
   };
+  // The last instalment, when it differs from the regular one by HK$1 or more
+  const diff = m.lastPayment - m.regularPayment;
+  lines.last = m.monthsTaken > 1 && Math.abs(diff) >= 1
+    ? `Last instalment (${fmtDate(m.payoffDate)}): HK$${money.format(m.lastPayment)}, ` +
+      `${diff > 0 ? '+' : '−'}HK$${money.format(Math.abs(diff))} on the regular HK$${money.format(m.regularPayment)}, as it clears ` +
+      'whatever is left' +
+      (diff > 0 && m.inputs.method === 'actual'
+        ? ' (interest on actual days, leap days included, runs a little ahead of the rate ÷ 12 the instalment is worked out at).'
+        : '.')
+    : '';
   if (m.ignoredPrepayments.length) {
-    lines.saved += `${lines.saved ? ' ' : ''}Extra repayments on or before the drawdown date were ignored.`;
+    lines.saved += `${lines.saved ? ' ' : ''}Extra repayments outside the loan period (on or before the drawdown date, or ` +
+      `after the loan ends) were ignored: ${m.ignoredPrepayments.map((x) => `${fmtDate(x.date)} (${money.format(x.amount)})`).join(', ')}.`;
   }
   return lines;
 }
@@ -405,6 +401,8 @@ function render(m) {
   $('mEnds').textContent = `${fmtDate(m.payoffDate)} (${duration(m.monthsTaken)})`;
   const lines = resultLines(m);
   $('mRateLine').textContent = lines.rate;
+  $('mLastLine').hidden = !lines.last;
+  $('mLastLine').textContent = lines.last;
   // Stress test and DSR: tiles beside the instalment (the downloads keep the full sentences); a DSR over its limit is
   // red, with a warning
   $('mStressLabel').textContent = `Instalment at rate + ${m.stressAdd}%`;
@@ -470,7 +468,7 @@ function renderYearly(m) {
   $('mYearly').replaceChildren(
     ...m.yearly.map((y) =>
       row(
-        [`${y.year} (${fmtDate(y.from)} – ${fmtDate(y.to)})`, Math.min(12, m.rows.filter((r) => Math.ceil(r.no / 12) === y.year).length),
+        [`${y.year} (${fmtDate(y.from)} – ${fmtDate(y.to)})`, y.count,
           money.format(y.paid), money.format(y.interest), money.format(y.principal), y.extra ? money.format(y.extra) : '',
           money.format(y.balance)],
         ['', 'num', 'num', 'num', 'num', 'num m-extra-col', 'num'],
@@ -619,7 +617,8 @@ async function drawHiborHistory() {
   }
 }
 // Turning on the mortgage line with no spreads set: start from this loan's HIBOR plan (H + margin, capped at P - x%)
-document.querySelector('#seriesCtl [data-series="mortgage"]').addEventListener('change', (e) => {
+// ('input' like the redraw below, and on the box itself, so the spreads are filled in before it draws)
+document.querySelector('#seriesCtl [data-series="mortgage"]').addEventListener('input', (e) => {
   const tenor = $('mortgageTenor').value;
   if (!e.target.checked || spreadOf(tenor) || spreadOf('prime')) return;
   const margin = parseNumber($('mMargin').value);
@@ -628,8 +627,7 @@ document.querySelector('#seriesCtl [data-series="mortgage"]').addEventListener('
   if (Number.isFinite(cap)) document.querySelector('#seriesCtl [data-spread="prime"]').value = String(-cap);
 });
 wireSteppers($('seriesCtl'), drawHiborHistory);
-$('seriesCtl').addEventListener('input', drawHiborHistory);
-$('seriesCtl').addEventListener('change', drawHiborHistory);
+$('seriesCtl').addEventListener('input', drawHiborHistory); // every control fires input, so no change listener too
 $('hiborCard').addEventListener('toggle', () => $('hiborCard').open && drawHiborHistory());
 let hiborResize;
 window.addEventListener('resize', () => {
@@ -687,7 +685,7 @@ function readQuery() {
     const v = Number(q.get(key));
     if (q.has(key) && Number.isFinite(v)) $(id).value = fmt(v);
   };
-  if (q.get('mt') in TYPES) document.querySelector(`input[name="mtype"][value="${q.get('mt')}"]`).checked = true;
+  if (Object.hasOwn(TYPES, q.get('mt') ?? '')) document.querySelector(`input[name="mtype"][value="${q.get('mt')}"]`).checked = true;
   setNum('price', 'mPrice', (v) => money.format(v));
   setNum('ltv', 'mLtv');
   setNum('yrs', 'mYears');
@@ -728,12 +726,7 @@ $('mPrimeKind').addEventListener('change', updateHints);
 $('mPrimeExtra').addEventListener('input', updateHints);
 
 // Show the property price and income as xxx,xxx.xx once the user leaves the field, as on the other tabs
-for (const id of ['mPrice', 'mIncome']) {
-  $(id).addEventListener('blur', () => {
-    const n = parseNumber($(id).value);
-    if ($(id).value.trim() && Number.isFinite(n)) $(id).value = money.format(n);
-  });
-}
+for (const id of ['mPrice', 'mIncome']) formatOnBlur($(id));
 
 $('mReset').addEventListener('click', () => {
   $('mform').reset();
@@ -777,7 +770,7 @@ $('mPdf').addEventListener('click', () => {
     const lines = resultLines(m);
     const doc = buildMortgagePdf(lib, m, {
       inputs: inputItems(m),
-      lines: [m.warning, lines.rate, lines.rebate, lines.stress, lines.dsr, lines.dsrWarning, lines.saved].filter(Boolean),
+      lines: [m.warning, lines.rate, lines.last, lines.rebate, lines.stress, lines.dsr, lines.dsrWarning, lines.saved].filter(Boolean),
       fmt: { money: (n) => money.format(n), date: fmtDate, rate: rate3, duration },
       planNames: TYPES,
       generatedOn: fmtDate(todayIso()),
@@ -792,13 +785,14 @@ $('mXlsx').addEventListener('click', () => {
   busy($('mXlsx'), async () => {
     const XLSX = await loadXlsx();
     const lines = resultLines(m);
+    const hiborData = m.inputs.type === 'hibor' ? await loadHibor(m.inputs.rateParams.tenor) : null;
     const wb = buildMortgageWorkbook(XLSX, m, {
       inputs: inputItems(m),
-      lines: [m.warning, lines.rate, lines.rebate, lines.stress, lines.dsr, lines.dsrWarning, lines.saved].filter(Boolean),
+      lines: [m.warning, lines.rate, lines.last, lines.rebate, lines.stress, lines.dsr, lines.dsrWarning, lines.saved].filter(Boolean),
       planNames: TYPES,
       primeSource: m.inputs.type === 'fixed' ? null : prime?.source,
-      hiborSource: m.inputs.type === 'hibor' ? hibor[m.inputs.rateParams.tenor]?.source : null,
-      hiborRecentSource: m.inputs.type === 'hibor' ? hibor[m.inputs.rateParams.tenor]?.recentSource : null,
+      hiborSource: hiborData?.source ?? null,
+      hiborRecentSource: hiborData?.recentSource ?? null,
     });
     const bytes = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
     download(new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), exportName(m, 'xlsx'));
@@ -820,12 +814,11 @@ $('mStart').defaultValue = todayIso();
 document.querySelectorAll('input[name="mtype"]').forEach((el) => el.addEventListener('change', updateHints));
 
 async function loadData() {
-  const get = async (file) => {
-    const res = await fetch(file, { cache: 'no-cache' });
-    if (!res.ok) throw new Error(`Could not load ${file} (HTTP ${res.status})`);
-    return res.json();
-  };
-  prime = await get('prime-rates.json');
+  try {
+    prime = await fetchData('prime-rates.json');
+  } catch (err) {
+    primeError = err.message; // shown by Calculate for the plans that need prime (a fixed rate still works)
+  }
   await prefillHibor(); // the comparison needs a HIBOR figure even when another plan is selected
 }
 
@@ -837,11 +830,11 @@ document.querySelectorAll('input[name="mtype"]').forEach((el) =>
 
 readQuery();
 updateHints();
-loadData()
-  .catch((err) => showError(err.message))
-  .finally(() => {
+// Rates and the first calculation wait until the tab is opened
+whenShown('mortgage', () =>
+  loadData().finally(() => {
     updateHints();
     $('mform').requestSubmit();
-  });
+  }));
 
 autoFitText(document.querySelector('#panel-mortgage .summary')); // very large amounts shrink to fit their box

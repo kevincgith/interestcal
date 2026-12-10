@@ -8,7 +8,7 @@
 //       periodic    (1 + r/m)^(-m t)     yearly 1, half-yearly 2, quarterly 4, monthly 12
 //       daily       (1 + r/D)^(-days)    D = the year days (365/366 under act/act, per calendar year)
 //       continuous  e^(-r t)
-//       simple      1 / (1 + r t)
+//       simple      1 / (1 + r t); before the valuation date, grown forward: 1 + r |t|
 //   - PV = amount x discount factor. A cash flow before the valuation date gets a factor above 1: it is grown forward
 //     to the valuation date at the same rate. Negative amounts are money paid out, so the total is a net present value.
 //   - Each row keeps full precision; only the totals are rounded to cents.
@@ -21,6 +21,7 @@
 //     quarter or month (m periods a year). The rate is still % p.a.; each period uses r/m, so the discount factor at
 //     T+n is (1 + r/m)^(-n). With yearly periods that is Excel's NPV (counting from T0) and IRR.
 import { toDay, isLeapYear, round2, addMonths } from './calc.js';
+import { findRoots, closestToZero } from './roots.js';
 
 export const PV_COMPOUNDING = ['yearly', 'half-yearly', 'quarterly', 'monthly', 'daily', 'continuous', 'simple'];
 export const PV_BASES = ['act/365', 'act/360', 'act/act'];
@@ -61,7 +62,8 @@ export const yearFraction = (pieces) => pieces.reduce((t, p) => t + p.days / p.y
 export function discountFactor(rate, compounding, pieces) {
   const t = yearFraction(pieces);
   if (compounding === 'continuous') return Math.exp(-rate * t);
-  if (compounding === 'simple') return 1 / (1 + rate * t);
+  // Simple: discount later amounts; an amount before the valuation date earns simple interest up to it
+  if (compounding === 'simple') return t >= 0 ? 1 / (1 + rate * t) : 1 + rate * -t;
   if (compounding === 'daily') return pieces.reduce((df, p) => df * (1 + rate / p.yearDays) ** -p.days, 1);
   const m = PER_YEAR[compounding];
   return (1 + rate / m) ** (-m * t);
@@ -170,7 +172,7 @@ export function presentValue({ timing = 'dates', valuation, rate, compounding = 
       const day = toDay(f.date);
       const pieces = yearPieces(v, day, basis);
       const t = yearFraction(pieces);
-      const growth = compounding === 'simple' ? 1 + r * t : 1;
+      const growth = compounding === 'simple' ? 1 + r * Math.abs(t) : 1;
       if (growth <= 0) throw new Error(`Cash flow on ${f.date}: the rate is too far below zero for simple discounting over this period`);
       const df = discountFactor(r, compounding, pieces);
       return { i, date: f.date, label: f.label ?? '', amount: f.amount, days: day - v, pieces, t, df, pv: f.amount * df, before: day < v };
@@ -209,7 +211,7 @@ export function solveRate({ timing = 'dates', valuation, compounding = 'yearly',
     if (!m) throw new Error(`Unknown period length: ${periodLength}`);
     const list = expandPeriodFlows(flows);
     needBoth(list);
-    const roots = findRoots((i) => list.reduce((sum, f) => sum + f.amount * (1 + i) ** -f.period, 0));
+    const roots = findRoots((i) => list.reduce((sum, f) => sum + f.amount * (1 + i) ** -f.period, 0), RATE_GRID);
     if (!roots.length) throw new Error('No rate from −99% to 1,000% a period makes the present value zero.');
     return pickRoot(roots.map((i) => i * m * 100));
   }
@@ -225,48 +227,18 @@ export function solveRate({ timing = 'dates', valuation, compounding = 'yearly',
   const npv = (r) => {
     let sum = 0;
     for (const it of items) {
-      if (compounding === 'simple' && 1 + r * it.t <= 0) return NaN;
+      if (compounding === 'simple' && 1 + r * Math.abs(it.t) <= 0) return NaN;
       sum += it.amount * discountFactor(r, compounding, it.pieces);
     }
     return sum;
   };
-  const roots = findRoots(npv);
+  const roots = findRoots(npv, RATE_GRID);
   if (!roots.length) throw new Error('No rate from −99% to 1,000% p.a. makes the present value zero.');
   return pickRoot(roots.map((r) => r * 100));
 }
 
 // The answer closest to 0%, and all of them
-const pickRoot = (pct) => ({ rate: pct.reduce((best, r) => (Math.abs(r) < Math.abs(best) ? r : best)), roots: pct });
-
-/** Every rate on RATE_GRID's range where f changes sign, each narrowed down by bisection */
-function findRoots(f) {
-  const value = (r) => {
-    const y = f(r);
-    return Number.isFinite(y) ? y : NaN;
-  };
-  const roots = [];
-  let prev = null;
-  for (const r of RATE_GRID) {
-    const y = value(r);
-    if (Number.isNaN(y)) {
-      prev = null;
-      continue;
-    }
-    if (y === 0) roots.push(r);
-    else if (prev && prev.y !== 0 && Math.sign(prev.y) !== Math.sign(y)) {
-      let [lo, hi, ylo] = [prev.r, r, prev.y];
-      for (let k = 0; k < 100 && hi - lo > 1e-15; k++) {
-        const mid = (lo + hi) / 2;
-        const ym = value(mid);
-        if (Math.sign(ym) === Math.sign(ylo)) [lo, ylo] = [mid, ym];
-        else hi = mid;
-      }
-      roots.push((lo + hi) / 2);
-    }
-    prev = { r, y };
-  }
-  return roots;
-}
+const pickRoot = (pct) => ({ rate: closestToZero(pct), roots: pct });
 
 /**
  * The working for one row, e.g. "100,000.00 ÷ (1 + 5.000%)^(731 ÷ 365)" or, under act/act across a leap year,

@@ -1,7 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { calculateInterest, mergeRatePeriods } from '../site/calc.js';
-import { formula, periodNote, perDiemText, rateBasisLabel, KIND_LABEL, SOURCES, fmtRateWithSpread } from '../site/interest-text.js';
+import {
+  formula, periodNote, perDiemText, rateBasisLabel, KIND_LABEL, SOURCES, fmtRateWithSpread, allocationText,
+} from '../site/interest-text.js';
 
 const rates = [{ effective: '2000-01-01', rate: 8 }];
 
@@ -55,4 +57,11 @@ test('combined row: the note counts all interest compounded within it, not just 
   assert.equal(periodNote({ ...r, currency: 'HK$' }, merged, 0),
     `+HK$${added.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} interest compounded; ` +
     '2 rows combined: interest compounded');
+});
+
+test('payment order: daily and continuous compounding put payments to principal (interest is already in it)', () => {
+  assert.equal(allocationText({ compounding: 'none', allocation: 'interest' }), 'Interest first, then principal');
+  assert.equal(allocationText({ compounding: 'monthly', allocation: 'principal' }), 'Principal first, then interest');
+  assert.match(allocationText({ compounding: 'daily', allocation: 'interest' }), /^To principal/);
+  assert.match(allocationText({ compounding: 'continuous', allocation: 'interest' }), /^To principal/);
 });

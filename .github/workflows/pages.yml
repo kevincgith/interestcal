@@ -24,6 +24,7 @@ jobs:
     timeout-minutes: 20 # never let a stalled source hold the job
     outputs:
       changed: ${{ steps.commit.outputs.changed }}
+      checked: ${{ steps.checked.outputs.json }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -31,25 +32,40 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      # Check times (site/checked.json) aren't committed: start from the live site's, so a source that can't be
+      # confirmed this run keeps its last check time
+      - name: Get the live check times
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          url=$(gh api "repos/${{ github.repository }}/pages" --jq .html_url) &&
+            curl -fsS "${url%/}/checked.json" -o site/checked.json || echo "No live check times yet."
       - name: Fetch rates
         id: fetch
         # One source failing must not block the other from updating; the job is failed at the end instead.
         continue-on-error: true
         run: npm run fetch-rates
       - run: npm test
+      # Only a change in the figures is committed (checked.json is git-ignored), so a run that just re-confirms them
+      # makes no commit
       - name: Commit if rates changed
         id: commit
         run: |
-          if git diff --quiet site/; then
+          if git diff --quiet site/ && [ -z "$(git ls-files --others --exclude-standard site/)" ]; then
             echo "Rates unchanged."
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git commit -am "Update interest rate data ($(date -u +%F))"
+            git add site/
+            git commit -m "Update interest rate data ($(TZ=Asia/Hong_Kong date +%F))"
             git push
           fi
+      - name: Pass the check times to the deploy
+        id: checked
+        if: always()
+        run: if [ -f site/checked.json ]; then echo "json=$(tr -d '\n' < site/checked.json)" >> "$GITHUB_OUTPUT"; fi
       - name: Keep schedule alive
         # GitHub disables scheduled workflows after 60 days without repo activity;
         # rates often change less often than that. Re-enabling resets the timer.
@@ -64,9 +80,9 @@ jobs:
 
   deploy:
     needs: refresh-rates
-    # Scheduled runs deploy when the rate files changed (including the daily "checked" date); pushes and manual runs always deploy.
-    # Runs even if a rate source failed, so any source that did update still goes live.
-    if: ${{ !cancelled() && (github.event_name != 'schedule' || needs.refresh-rates.outputs.changed == 'true') }}
+    # Every run deploys, so the page shows when the rates were last confirmed (checked.json), even if a rate source
+    # failed: any source that did update still goes live
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment:
@@ -76,22 +92,49 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: main # pick up the commit refresh-rates may have just pushed
+      # Tests run once per commit: a run that only re-confirms the rates deploys a commit that has already passed
+      - name: Already tested?
+        id: tested
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          n=$(gh run list --repo "${{ github.repository }}" --workflow pages.yml --commit "$(git rev-parse HEAD)" \
+            --status success --limit 1 --json databaseId --jq length || echo 0)
+          echo "skip=$([ "$n" -gt 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@v7
+        if: steps.tested.outputs.skip != 'true'
         with:
           node-version: 24
           cache: npm
       - run: npm ci
+        if: steps.tested.outputs.skip != 'true'
       - run: npm test
+        if: steps.tested.outputs.skip != 'true'
       # Browser tests (desktop Chrome + iPhone Safari engine) must pass before the page goes live
       # Browsers are built per Ubuntu release, so a cache from one release must not be restored on another
       - id: os
+        if: steps.tested.outputs.skip != 'true'
         run: echo "version=$(. /etc/os-release && echo "$ID$VERSION_ID")" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v6
+        if: steps.tested.outputs.skip != 'true'
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ steps.os.outputs.version }}-${{ hashFiles('package-lock.json') }}
       - run: npx playwright install --with-deps chromium webkit
+        if: steps.tested.outputs.skip != 'true'
       - run: npm run test:e2e
+        if: steps.tested.outputs.skip != 'true'
+      # The check times from this run's refresh, or (a push) the live site's, so a deploy never loses them
+      - name: Add the check times
+        env:
+          CHECKED: ${{ needs.refresh-rates.outputs.checked }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -n "$CHECKED" ]; then printf '%s\n' "$CHECKED" > site/checked.json
+          else
+            url=$(gh api "repos/${{ github.repository }}/pages" --jq .html_url) &&
+              curl -fsS "${url%/}/checked.json" -o site/checked.json || echo "No check times to add."
+          fi
       - name: Stamp asset URLs with the commit so browsers fetch fresh CSS/JS after each deploy
         run: sed -i "s/__BUILD__/${GITHUB_SHA::7}/g" site/*.html site/*.js
       - uses: actions/configure-pages@v6

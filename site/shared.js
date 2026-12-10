@@ -1,8 +1,8 @@
-// Helpers shared by the Interest and Mortgage tabs.
+// Helpers shared by the tabs.
 
 export const $ = (id) => document.getElementById(id);
 export const money = new Intl.NumberFormat('en-HK', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+export const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 // "2026-04-01" -> "01-Apr-2026", matching the workbook's dd-mmm-yyyy format
 export const fmtDate = (iso) => {
@@ -13,8 +13,38 @@ export const fmtDate = (iso) => {
 export const fmtRate = (r) =>
   `${Number((r * 100).toFixed(6)).toLocaleString('en', { minimumFractionDigits: 3, maximumFractionDigits: 6 })}%`;
 export const parseNumber = (s) => Number(String(s).replace(/[,\s$%]/g, '').replace(/^HK/i, ''));
+/** An amount that may be negative: accepts "−" (typographic minus), accounting brackets (5,000) and a leading symbol */
+export function parseSigned(s) {
+  let t = String(s).trim().replace(/[−–]/g, '-');
+  const bracket = /^\((.*)\)$/.exec(t);
+  if (bracket) t = `-${bracket[1]}`;
+  return parseNumber(t.replace(/^(-?)\s*[^\d.-]+/, '$1')); // drop a leading symbol such as HK$ or US$
+}
+/** "YYYY-MM-DD" -> Excel serial date (1900 system), in UTC so no timezone drift */
+export const excelSerial = (iso) => {
+  const [y, m, d] = iso.split('-').map(Number);
+  return (Date.UTC(y, m - 1, d) - Date.UTC(1899, 11, 30)) / 86_400_000;
+};
 export const isIsoDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s ?? '');
 export const todayIso = () => new Date().toLocaleDateString('en-CA'); // local date, YYYY-MM-DD
+
+// When each data file was last confirmed against its source (checked.json, deployed with the site and not committed;
+// see scripts/fetch-rates.mjs). Optional: without it a file's "as at" is the date its figures last changed.
+let checkedTimes;
+const loadChecked = () =>
+  (checkedTimes ??= fetch('checked.json', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : {})).catch(() => ({})));
+
+/** A data file (rates, CPI, HIBOR) with its check time merged in: { ...data, checkedAt?, checkedTime? } */
+export async function fetchData(file) {
+  const [res, checked] = await Promise.all([fetch(file, { cache: 'no-cache' }), loadChecked()]);
+  if (!res.ok) throw new Error(`Could not load ${file} (HTTP ${res.status})`);
+  return { ...(await res.json()), ...checked[file] };
+}
+
+/** The newest fixing of each HIBOR tenor, { '1m': {effective, rate}, '3m': ... }, or {} if it can't be loaded */
+let hiborLatest;
+export const loadHiborLatest = () =>
+  (hiborLatest ??= fetch('hibor-latest.json', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : {})).catch(() => ({})));
 
 export function link(url, text = url) {
   const a = document.createElement('a');
@@ -76,6 +106,59 @@ export async function busy(btn, fn, onError) {
   } finally {
     btn.disabled = false;
   }
+}
+
+/**
+ * PDF and Excel buttons for a report (see report-export.js, loaded on first use with the library): report() gives the
+ * report for the last result (or null), name(ext) the file name, and errors go to onError.
+ */
+export function wireReportDownloads({ pdf, xlsx, report, name, onError }) {
+  pdf.addEventListener('click', () => {
+    const r = report();
+    if (!r) return;
+    busy(pdf, async () => {
+      const { buildReportPdf } = await import('./report-export.js?v=__BUILD__');
+      const doc = buildReportPdf(await loadPdf(), r, { generatedOn: fmtDate(todayIso()) });
+      download(doc.output('blob'), name('pdf'));
+    }, onError);
+  });
+  xlsx.addEventListener('click', () => {
+    const r = report();
+    if (!r) return;
+    busy(xlsx, async () => {
+      const { buildReportWorkbook } = await import('./report-export.js?v=__BUILD__');
+      const XLSX = await loadXlsx();
+      const bytes = XLSX.write(buildReportWorkbook(XLSX, r), { bookType: 'xlsx', type: 'array' });
+      download(new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), name('xlsx'));
+    }, onError);
+  });
+}
+
+/** A tab's error line: showError('') hides it */
+export const errorBox = (id) => (msg) => {
+  $(id).textContent = msg;
+  $(id).hidden = !msg;
+};
+
+/**
+ * Results only change when Calculate is pressed; editing an input afterwards marks them out of date. Returns
+ * setStale(bool): dims the results, shows the note, and turns off the buttons (downloads, Save) that would use them.
+ */
+export const staleSwitch = (resultsId, noteId, buttonIds) => (stale) => {
+  $(resultsId).classList.toggle('stale', stale);
+  $(noteId).hidden = !stale;
+  for (const id of buttonIds) {
+    $(id).disabled = stale;
+    $(id).title = stale ? 'Inputs changed: press Calculate first' : '';
+  }
+};
+
+/** Tidy an amount box when the user leaves it, e.g. 1000000 -> 1,000,000.00 */
+export function formatOnBlur(input, parse = parseNumber, format = (n) => money.format(n)) {
+  input.addEventListener('blur', () => {
+    const n = parse(input.value);
+    if (input.value.trim() && Number.isFinite(n)) input.value = format(n);
+  });
 }
 
 /** Short-lived status text, e.g. "Link copied" */

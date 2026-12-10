@@ -38,7 +38,7 @@ const oldest = () => HIBOR_TENORS.map((t) => files[t].rates.at(-1).effective).so
 async function save() {
   const today = new Date().toISOString().slice(0, 10);
   for (const tenor of HIBOR_TENORS) {
-    const data = { ...files[tenor], updatedAt: today, checkedAt: today };
+    const data = { ...files[tenor], updatedAt: today };
     await writeFile(fileFor(tenor), JSON.stringify(data) + '\n');
   }
 }

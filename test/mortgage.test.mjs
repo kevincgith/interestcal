@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { instalment, mortgageSchedule, mortgageSummary, mortgageRates, yearlySummary, effectiveRate, comparePlans, mortgageLine } from '../site/mortgage.js';
+import {
+  instalment, mortgageSchedule, mortgageSummary, mortgageRates, yearlySummary, effectiveRate, comparePlans, mortgageLine, rebateAmount,
+} from '../site/mortgage.js';
 
 const fixed = (rate) => [{ effective: '1900-01-01', rate }];
 const sum = (xs) => xs.reduce((a, b) => a + b, 0);
@@ -225,4 +227,53 @@ test('mortgage line: lower of HIBOR + spread and prime + spread on each fixing d
   assert.deepEqual(line.map((r) => [r.effective, Number(r.rate.toFixed(4))]), [['2025-06-02', 3.25], ['2025-05-30', 2.3]]);
   assert.equal(line[0].note, 'prime − 1.75%, the cap');
   assert.equal(line[1].note, '1-month HIBOR + 1.30%');
+});
+
+test('a rate change after an extra repayment keeps the earlier end date', () => {
+  const base = { loan: 1000000, start: '2026-01-15', years: 20, prepayments: [{ date: '2026-06-15', amount: 300000 }] };
+  const flat = mortgageSchedule({ ...base, rates: [{ effective: '1900-01-01', rate: 3 }] });
+  const moved = mortgageSchedule({ ...base, rates: [{ effective: '1900-01-01', rate: 3 }, { effective: '2027-01-01', rate: 3.125 }] });
+  assert.equal(flat.monthsTaken, 153);
+  assert.ok(Math.abs(moved.monthsTaken - flat.monthsTaken) <= 1, `ends after ${moved.monthsTaken} months`);
+  // The instalment moves with the rate, not back down to what the full tenor would need
+  assert.ok(moved.rows[14].payment > moved.rows[10].payment);
+  assert.equal(moved.rows.at(-1).balance, 0);
+  // Without an extra repayment a rate change still runs the full tenor
+  const plain = mortgageSchedule({ ...base, prepayments: [], rates: [{ effective: '1900-01-01', rate: 3 }, { effective: '2027-01-01', rate: 3.125 }] });
+  assert.equal(plain.monthsTaken, 240);
+});
+
+test('extra repayments on or before the drawdown date, or after the loan has ended, are reported as ignored', () => {
+  const s = mortgageSchedule({
+    loan: 100000, start: '2026-01-15', years: 1, rates: [{ effective: '1900-01-01', rate: 3 }],
+    prepayments: [{ date: '2026-01-15', amount: 1000 }, { date: '2026-06-01', amount: 2000 }, { date: '2030-01-01', amount: 5000 }],
+  });
+  assert.equal(s.totalExtra, 2000);
+  assert.deepEqual(s.ignoredPrepayments, [{ date: '2026-01-15', amount: 1000 }, { date: '2030-01-01', amount: 5000 }]);
+});
+
+test('HIBOR-based: the user\'s own HIBOR applies from the first reset after the latest fixing', () => {
+  const prime = [{ effective: '2020-01-01', rate: 5 }];
+  const args = { type: 'hibor', prime, hiborHistory: [{ effective: '2026-11-23', rate: 2.7 }], hibor: 3.0, margin: 0.5, capDiscount: 0, start: '2026-11-24', years: 1 };
+  // Prefilled figure: a reset just after the latest fixing (weekend, holiday) still uses that fixing
+  assert.equal(Number(mortgageRates(args)[0].rate.toFixed(6)), 3.2);
+  assert.equal(Number(mortgageRates({ ...args, hiborOwn: true })[0].rate.toFixed(6)), 3.5);
+  // A reset on or before the latest fixing uses the fixing either way
+  assert.equal(Number(mortgageRates({ ...args, hiborOwn: true, start: '2026-11-23' })[0].rate.toFixed(6)), 3.2);
+});
+
+test('the last instalment: larger under actual days ÷ 365 (leap days), reported with the regular one', () => {
+  const s = mortgageSchedule({ loan: 1_000_000, start: '2026-01-15', years: 30, rates: fixed(2.5) });
+  assert.equal(s.regularPayment, 3951.21);
+  assert.equal(s.lastPayment, 4305.53);
+  assert.equal(s.lastPayment, s.rows.at(-1).payment);
+  // Rate ÷ 12: the last one only differs by rounding
+  const m = mortgageSchedule({ loan: 1_000_000, start: '2026-01-15', years: 30, rates: fixed(2.5), method: 'monthly' });
+  assert.ok(Math.abs(m.lastPayment - m.regularPayment) < 1);
+});
+
+test('cash rebate is a percentage of the loan to the cent; yearly summary counts the instalments in each year', () => {
+  assert.equal(rebateAmount(3_456_789, 1.5), 51851.84);
+  const s = mortgageSchedule({ loan: 1_000_000, start: '2026-01-15', years: 2.5, rates: fixed(3) });
+  assert.deepEqual(yearlySummary(s.rows).map((y) => y.count), [12, 12, 6]);
 });

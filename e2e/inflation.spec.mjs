@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { downloadAs } from './helpers.mjs';
 import { readFileSync } from 'node:fs';
 
 // The real figures the site serves (C&SD Composite CPI)
@@ -179,4 +180,16 @@ test('inflation shortcuts: 1, 5, 10, 20, 30 years ago, worth now: whole years, o
   // Changing a field un-highlights the shortcut
   await page.locator('#iWorthMode input[value="year"]').check();
   await expect(page.getByRole('button', { name: /\(1 year ago\)/ })).toHaveAttribute('aria-pressed', 'false');
+});
+
+test('downloads: PDF and Excel of the result, off while inputs have changed', async ({ page }) => {
+  await page.goto('?tab=inflation&a=100&in=2000&w=now');
+  await expect(page.locator('#iValue')).not.toHaveText('');
+  for (const [button, ext] of [['PDF', 'pdf'], ['Excel', 'xlsx']]) {
+    const [download] = await Promise.all([page.waitForEvent('download'), downloadAs(page, button)]);
+    expect(download.suggestedFilename()).toBe(`inflation_2000_to_${latest.month}.${ext}`);
+  }
+  await expect(page.locator('#iError')).toBeHidden();
+  await page.locator('#iAmount').fill('200');
+  for (const id of ['#iPdf', '#iXlsx', '#iSave']) await expect(page.locator(id)).toBeDisabled();
 });

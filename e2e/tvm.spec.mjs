@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { downloadAs } from './helpers.mjs';
 
 const calc = (page) => page.locator('#tform').getByRole('button', { name: 'Calculate' }).click();
 
@@ -116,3 +117,17 @@ test('calculator Term (N): − and + step one year, or one payment', async ({ pa
   await expect(page.locator('#tN')).toHaveValue('360');
 });
 
+
+test('calculator downloads: PDF and Excel, off while inputs have changed', async ({ page }) => {
+  await page.goto('?tab=pv&m=tvm');
+  await expect(page.locator('#tAnswer')).toContainText('−5,368.22');
+  for (const [button, ext] of [['PDF', 'pdf'], ['Excel', 'xlsx']]) {
+    const [download] = await Promise.all([page.waitForEvent('download'), downloadAs(page, button)]);
+    expect(download.suggestedFilename()).toBe(`tvm_pmt_360_payments.${ext}`);
+  }
+  await expect(page.locator('#tError')).toBeHidden();
+  await page.locator('#tRate').fill('6');
+  for (const id of ['#tPdf', '#tXlsx', '#tSave']) await expect(page.locator(id)).toBeDisabled();
+  await calc(page);
+  for (const id of ['#tPdf', '#tXlsx', '#tSave']) await expect(page.locator(id)).toBeEnabled();
+});

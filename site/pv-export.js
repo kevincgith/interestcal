@@ -2,6 +2,7 @@
 // packages in tests).
 
 import { pdfDisclaimer, DISCLAIMER_WITH_TERMS } from './disclaimer.js?v=__BUILD__';
+import { excelSerial } from './shared.js?v=__BUILD__';
 import { fromDay, toDay } from './calc.js?v=__BUILD__';
 
 const MARGIN = 40;
@@ -100,10 +101,7 @@ export function buildPvPdf({ jsPDF, autoTable }, res, ctx) {
 const MONEY = '#,##0.00';
 const DATE = 'dd-mmm-yyyy';
 const PCT = '0.000%';
-const serial = (iso) => {
-  const [y, m, d] = iso.split('-').map(Number);
-  return (Date.UTC(y, m - 1, d) - Date.UTC(1899, 11, 30)) / 86_400_000;
-};
+const serial = excelSerial;
 const excelDate = (day) => {
   const [y, m, d] = fromDay(day).split('-').map(Number);
   return `DATE(${y},${m},${d})`;
@@ -142,7 +140,8 @@ export function pvFormulas(res, row, ref) {
       df = `EXP(-${r}*${t})`;
       break;
     case 'simple':
-      df = `1/(1+${r}*${t})`;
+      // Before the valuation date (negative years) the amount is grown forward: 1 + rate x |years|
+      df = `IF(${t}<0,1-${r}*${t},1/(1+${r}*${t}))`;
       break;
     case 'daily':
       // Each piece compounds at its own year days; days before the valuation date grow instead of discount

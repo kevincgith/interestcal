@@ -547,3 +547,10 @@ test('rate change: no effect with daily compounding, or on a date outside the pe
     calculateInterest(changeInput).totalInterest,
   );
 });
+
+test('a principal of 0 or less is refused, not turned into negative interest', () => {
+  const rates = [{ effective: '2000-01-01', rate: 8 }];
+  for (const principal of [0, -1000000, NaN]) {
+    assert.throws(() => calculateInterest({ principal, start: '2026-01-01', end: '2026-12-10', rates }), /Principal must be more than 0/);
+  }
+});

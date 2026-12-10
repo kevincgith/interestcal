@@ -446,3 +446,15 @@ test('tenor in years or monthly payments, with − and +, styled as the calculat
   await page.locator('#mform').getByRole('button', { name: 'Calculate' }).click();
   await expect(page.locator('#mError')).toHaveText('Tenor must be 1 to 600 monthly payments.');
 });
+
+test('the last instalment is reported when it differs from the regular one, on screen and in the PDF', async ({ page }) => {
+  await page.goto('?tab=mortgage&mt=fixed&fx=2.5&price=1250000&ltv=80&yrs=30&from=2026-01-15');
+  await expect(page.locator('#mPayment')).toHaveText('3,951.21');
+  await expect(page.locator('#mLastLine')).toHaveText(
+    'Last instalment (15-Jan-2056): HK$4,305.53, +HK$354.32 on the regular HK$3,951.21, as it clears whatever is left ' +
+    '(interest on actual days, leap days included, runs a little ahead of the rate ÷ 12 the instalment is worked out at).');
+  // Rate ÷ 12: no line (only cents of rounding)
+  await page.goto('?tab=mortgage&mt=fixed&fx=2.5&price=1250000&ltv=80&yrs=30&from=2026-01-15&meth=monthly');
+  await expect(page.locator('#mPayment')).toHaveText('3,951.21');
+  await expect(page.locator('#mLastLine')).toBeHidden();
+});

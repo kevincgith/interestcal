@@ -2,7 +2,10 @@
 // The term can be years or payments and the rate is % p.a., so nobody multiplies or divides by 12 by hand.
 // Also owns the PV tab's mode switch (Cash flows | Time Value of Money).
 import { solveTvm, tvmSchedule, periodRate, PAYMENT_FREQUENCIES } from './tvm.js?v=__BUILD__';
-import { $, money, fmtRate, row, copyLink, flash, autoFitText, segValue, wireSteppers, setSteps } from './shared.js?v=__BUILD__';
+import {
+  $, money, fmtRate, fmtDate, todayIso, row, copyLink, flash, autoFitText, segValue, wireSteppers, setSteps, wireReportDownloads,
+  staleSwitch, formatOnBlur, parseSigned,
+} from './shared.js?v=__BUILD__';
 import { saveCalculation, recordRecent } from './saved.js?v=__BUILD__';
 import { activeTab } from './tabs.js?v=__BUILD__';
 
@@ -56,7 +59,7 @@ const freq = () => $('tFreq').value;
 const py = () => PAYMENT_FREQUENCIES[freq()];
 const cy = () => ($('tComp').value === 'same' ? py() : Number($('tComp').value));
 const solving = () => document.querySelector('input[name="tsolve"]:checked').value;
-const num = (s) => Number(String(s).trim().replace(/[−–]/g, '-').replace(/^\((.*)\)$/, '-$1').replace(/^(-?)\s*[^\d.-]+/, '$1').replace(/,/g, ''));
+const num = parseSigned; // minus signs, brackets and a leading symbol are all fine
 const fmtCount = (n) => (Number.isInteger(Math.round(n * 1e6) / 1e6) ? String(Math.round(n)) : n.toFixed(2));
 const plural = (n, word) => `${fmtCount(n)} ${word}${Math.abs(n - 1) < 1e-9 ? '' : 's'}`;
 const yearsText = (n) => plural(n / py(), 'year');
@@ -88,12 +91,7 @@ function updateHints() {
 
 // ---- Stale results ----
 
-function setStale(stale) {
-  $('tResults').classList.toggle('stale', stale);
-  $('tStale').hidden = !stale;
-  $('tSave').disabled = stale;
-  $('tSave').title = stale ? 'Inputs changed: press Calculate first' : '';
-}
+const setStale = staleSwitch('tResults', 'tStale', ['tPdf', 'tXlsx', 'tSave']);
 const changed = (e) => {
   if (e?.target?.closest?.('label.solved')) return; // the answer box itself
   if (last) setStale(true);
@@ -175,15 +173,20 @@ function answerText(t, c = '') {
   }
 }
 
+// Total of the payments, and what the money did on top of the amounts in and out (+ earned, − paid). Solving for N can
+// leave a smaller last payment: the total is then what the schedule adds up to
+function totals(t) {
+  const paid = t.solve === 'n' && t.years.length ? t.years.reduce((sum, y) => sum + y.payments, 0) : t.pmt * t.n;
+  return { paid, interest: t.pv + paid + t.fv };
+}
+
 function render(t) {
   const c = t.currency;
   const [main, sub] = answerText(t);
   $('tAnswerLabel').textContent = NAMES[t.solve];
   $('tAnswer').replaceChildren(main, ...(sub ? [Object.assign(document.createElement('small'), { textContent: sub })] : []));
-  const paid = t.pmt * t.n;
+  const { paid, interest } = totals(t);
   $('tPaid').textContent = signedMoney(paid, '');
-  // What the money did on top of the amounts in and out: + earned, − paid
-  const interest = t.pv + paid + t.fv;
   $('tInterestLabel').textContent = interest >= 0 ? 'Interest earned' : 'Interest paid';
   $('tInterest').textContent = money.format(Math.abs(interest));
   $('tEffective').textContent = `${fmtRate((1 + t.i) ** t.py - 1)} a year`;
@@ -199,6 +202,49 @@ function render(t) {
 }
 
 autoFitText($('tResults').querySelector('.summary'));
+
+// ---- Downloads (PDF, Excel): the inputs, the answer and the year-by-year table ----
+
+const MONEY = '#,##0.00';
+const moneyCell = (n) => ({ v: n, text: plain(n), z: MONEY });
+const COMP_NAMES = { 12: 'monthly', 4: 'quarterly', 2: 'half-yearly', 1: 'yearly' };
+function tvmReport(t) {
+  const [main, sub] = answerText(t, t.currency);
+  const { paid, interest } = totals(t);
+  const value = (key) => (key === 'n' ? `${paymentsText(t.n)} (${yearsText(t.n)})`
+    : key === 'rate' ? `${fmtRate(t.rate / 100)} p.a. (${fmtRate(t.i)} ${EACH[t.inputs.freq]})`
+      : signedMoney(t[key], t.currency));
+  return {
+    title: 'Time value of money',
+    inputs: [
+      ['Solved for', NAMES[t.solve]],
+      ...['n', 'rate', 'pv', 'pmt', 'fv'].map((key) => [`${NAMES[key]}${key === t.solve ? ' (solved)' : ''}`, value(key)]),
+      ['Payments', `${t.inputs.freq}, at the ${t.due ? 'start' : 'end'} of each period`],
+      ['Compounding', COMP_NAMES[t.cy] ?? `${t.cy} a year`],
+      ['Calculated on', fmtDate(todayIso())],
+    ],
+    results: [
+      [NAMES[t.solve], sub ? `${main} (${sub})` : main],
+      [`Total of payments (${t.currency})`, moneyCell(paid)],
+      [`${interest >= 0 ? 'Interest earned' : 'Interest paid'} (${t.currency})`, moneyCell(Math.abs(interest))],
+      ['Effective rate', `${fmtRate((1 + t.i) ** t.py - 1)} a year`],
+    ],
+    lines: [$('tSentence').textContent],
+    table: {
+      head: ['Year', `Payments (${t.currency})`, `Interest (${t.currency})`, `Balance at year end (${t.currency})`],
+      rows: t.years.map((y) => [{ v: y.year, text: String(y.year) }, moneyCell(y.payments), moneyCell(y.interest), moneyCell(y.balance)]),
+    },
+  };
+}
+wireReportDownloads({
+  pdf: $('tPdf'), xlsx: $('tXlsx'),
+  report: () => last && tvmReport(last),
+  name: (ext) => `tvm_${last.solve}_${Math.round(last.n)}_payments.${ext}`,
+  onError: (msg) => {
+    $('tError').textContent = msg;
+    $('tError').hidden = false;
+  },
+});
 
 // ---- Examples: one click fills the form and works it out ----
 
@@ -233,12 +279,7 @@ document.querySelectorAll('input[name="tsolve"]').forEach((el) =>
     $(FIELD[solving()]).value = '';
   }),
 );
-for (const id of ['tPv', 'tPmt', 'tFv']) {
-  $(id).addEventListener('blur', () => {
-    const v = num($(id).value);
-    if ($(id).value.trim() && Number.isFinite(v)) $(id).value = plain(v);
-  });
-}
+for (const id of ['tPv', 'tPmt', 'tFv']) formatOnBlur($(id), num, plain);
 
 // ---- Link: ?tab=pv&m=tvm&ts=pmt&py=12&n=30&nu=y&r=5&pv=1000000&fv=0 (the solved one is left out) ----
 
@@ -262,7 +303,7 @@ function readQuery() {
     fill({ comp: 'same', due: 'end', ...EXAMPLES.loan }); // just the calculator: start from the loan example
     return true;
   }
-  if (q.get('ts') in FIELD) document.querySelector(`input[name="tsolve"][value="${q.get('ts')}"]`).checked = true;
+  if (Object.hasOwn(FIELD, q.get('ts') ?? '')) document.querySelector(`input[name="tsolve"][value="${q.get('ts')}"]`).checked = true;
   const f = Object.keys(PAYMENT_FREQUENCIES).find((k) => String(PAYMENT_FREQUENCIES[k]) === q.get('py'));
   if (f) $('tFreq').value = f;
   $('tNUnit').value = q.get('nu') === 'p' ? 'payments' : 'years';

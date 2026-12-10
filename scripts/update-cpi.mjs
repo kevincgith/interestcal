@@ -26,8 +26,6 @@ export async function updateCpi() {
     source: CPI_PAGE,
     api: CPI_API,
     updatedAt: changed ? today : previous.updatedAt,
-    checkedAt: today,
-    checkedTime: hkNow.slice(11, 16),
     title: cpi.title,
     base: cpi.base,
     latest: cpi.monthly.at(-1).month,
@@ -35,10 +33,11 @@ export async function updateCpi() {
     yearly: cpi.yearly,
   };
   await writeFile(FILE, `${JSON.stringify(data)}\n`);
+  const checked = { checkedAt: today, checkedTime: hkNow.slice(11, 16) };
   const last = cpi.monthly.at(-1);
   console.log(`HK CPI: ${changed ? 'updated' : 'no change'} (${cpi.monthly.length} months to ${last.month}, index ${last.index}, ` +
-    `${last.yoy}% a year), checked ${data.checkedAt} ${data.checkedTime} HKT.`);
-  return changed;
+    `${last.yoy}% a year), checked ${checked.checkedAt} ${checked.checkedTime} HKT.`);
+  return { changed, checked }; // checked: when the figures were confirmed (site/checked.json, see fetch-rates.mjs)
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

@@ -5,8 +5,8 @@ import { buildPdf } from './export-pdf.js?v=__BUILD__';
 import { buildDocx } from './export-docx.js?v=__BUILD__';
 import { $, money, fmtDate, fmtRate, download, loadXlsx, loadPdf, busy } from './shared.js?v=__BUILD__';
 import {
-  fmtRateWithSpread, periodNote, formula, BASES, compoundingLabel, ALLOCATIONS, ROUNDINGS, SOURCES, CROSS_CHECK,
-  HSBC_PAGE, crossCheckTick, rateBasisLabel, perDiemText,
+  fmtRateWithSpread, periodNote, formula, BASES, compoundingLabel, ROUNDINGS, SOURCES, CROSS_CHECK,
+  HSBC_PAGE, crossCheckTick, rateBasisLabel, perDiemText, allocationText,
 } from './interest-text.js?v=__BUILD__';
 
 const exportName = (r, ext) => `interest_${r.source}_${r.basis.replace('/', '')}_${r.start}_${r.shownEnd ?? r.end}.${ext}`;
@@ -28,7 +28,7 @@ export function setupInterestExports({
         rateBasis: rateBasisLabel(r),
         dayCount: BASES[r.basis],
         rounding: ROUNDINGS[r.rounding],
-        allocation: ALLOCATIONS[r.allocation],
+        allocation: allocationText(r),
         formulaText: formula,
         periodNote: (p, i) => periodNote(r, p, i),
         compounding: compoundingLabel(r),
@@ -80,7 +80,7 @@ export function setupInterestExports({
         summaryLine: latestRateLine(r),
         perDiem: perDiemText(r),
         currency: r.currency,
-        allocation: `Payments applied ${ALLOCATIONS[r.allocation].toLowerCase()}.`,
+        allocation: `Payments applied ${allocationText(r).toLowerCase()}.`,
         compareLine: r.simpleInterest == null ? null : $('compareLine').textContent,
         // No "rates used" section for a fixed rate
         ...(kinds.length === 0

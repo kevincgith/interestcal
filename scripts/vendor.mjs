@@ -2,6 +2,7 @@
 // Usage: npm run vendor            copy (run after updating xlsx, jspdf or jspdf-autotable)
 //        npm run vendor -- --check  exit 1 if site/vendor is out of date (used by the tests)
 import { readFile, writeFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 
 export const FILES = {
   'xlsx.mini.min.js': 'xlsx/dist/xlsx.mini.min.js',
@@ -25,7 +26,7 @@ export async function outdated() {
   return stale;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const stale = await outdated();
   if (process.argv.includes('--check')) {
     if (stale.length) {

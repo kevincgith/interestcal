@@ -5,7 +5,7 @@ import { buildPvPdf, buildPvWorkbook, periodName } from './pv-export.js?v=__BUIL
 import { addMonths, toDay } from './calc.js?v=__BUILD__';
 import {
   $, money, fmtDate, fmtRate, parseNumber, isIsoDate, todayIso, row, download, loadXlsx, loadPdf, busy, copyLink,
-  wireSteppers, autoFitText, flash, segValue,
+  wireSteppers, autoFitText, flash, segValue, staleSwitch, errorBox, formatOnBlur, parseSigned,
 } from './shared.js?v=__BUILD__';
 import { saveCalculation, recordRecent } from './saved.js?v=__BUILD__';
 import { activeTab, registerQuery } from './tabs.js?v=__BUILD__';
@@ -30,10 +30,7 @@ setFlowsQuery(() => lastQuery);
 const signed = (n) => (n < 0 ? `−${money.format(-n)}` : money.format(n));
 const withCur = (n, c = last?.currency ?? cur()) => (n < 0 ? `−${c}${money.format(-n)}` : `${c}${money.format(n)}`);
 
-function showError(msg) {
-  $('pError').textContent = msg;
-  $('pError').hidden = !msg;
-}
+const showError = errorBox('pError');
 
 // ---- Settings: segmented controls read like the dropdowns they replaced ----
 
@@ -73,10 +70,7 @@ function addFlowRow(date = '', amount = '', label = '', repeat = null) {
     value: amount === '' ? '' : signed(amount),
   });
   a.setAttribute('aria-label', 'Cash flow amount');
-  a.addEventListener('blur', () => {
-    const n = readAmount(a.value);
-    if (a.value.trim() && Number.isFinite(n)) a.value = signed(n);
-  });
+  formatOnBlur(a, parseSigned, signed);
   const l = Object.assign(document.createElement('input'), {
     type: 'text', className: 'pay-label', placeholder: 'Description (optional)', autocomplete: 'off', value: label,
   });
@@ -122,13 +116,8 @@ function repeatLine(dateInput, { every = 'month', times = 12 }) {
   return line;
 }
 
-// Amounts may be negative; accept "−" (typographic minus) and accounting brackets, e.g. (5,000)
-function readAmount(s) {
-  let t = String(s).trim().replace(/[−–]/g, '-');
-  const bracket = /^\((.*)\)$/.exec(t);
-  if (bracket) t = `-${bracket[1]}`;
-  return parseNumber(t.replace(/^(-?)\s*[^\d.-]+/, '$1')); // drop a leading symbol such as HK$ or US$
-}
+// Amounts may be negative: parseSigned accepts "−" (typographic minus) and accounting brackets, e.g. (5,000)
+const readAmount = parseSigned;
 
 function readFlows() {
   if (byPeriods()) return readCfRows();
@@ -173,10 +162,7 @@ function addCfRow(amount = '', freq = 1, label = '') {
     type: 'text', className: 'cf-amount', placeholder: 'Amount (HK$)', inputMode: 'text', autocomplete: 'off',
     value: amount === '' ? '' : signed(amount),
   });
-  a.addEventListener('blur', () => {
-    const n = readAmount(a.value);
-    if (a.value.trim() && Number.isFinite(n)) a.value = signed(n);
-  });
+  formatOnBlur(a, parseSigned, signed);
   const f = Object.assign(document.createElement('input'), {
     type: 'text', className: 'cf-freq', placeholder: 'Frequency', inputMode: 'numeric', autocomplete: 'off', value: String(freq),
   });
@@ -262,15 +248,7 @@ function setCfRows(flows) {
 
 // ---- Stale results: only Calculate updates them ----
 
-function setStale(stale) {
-  $('pResults').classList.toggle('stale', stale);
-  $('pStale').hidden = !stale;
-  // Downloads and Save would use the old results: off until Calculate is pressed again
-  for (const id of ['pPdf', 'pXlsx', 'pSave']) {
-    $(id).disabled = stale;
-    $(id).title = stale ? 'Inputs changed: press Calculate first' : '';
-  }
-}
+const setStale = staleSwitch('pResults', 'pStale', ['pPdf', 'pXlsx', 'pSave']);
 const markStale = () => {
   if (last) setStale(true);
 };
@@ -311,7 +289,7 @@ function showTimingFields() {
 }
 // Periods: the rate a period, e.g. "= 2.000% a quarter", so nobody has to divide by 4 themselves
 function updateRateHint() {
-  const rate = parseNumber($('pRate').value.replace(/[−–]/g, '-'));
+  const rate = parseSigned($('pRate').value);
   const m = perYear();
   $('pRateHint').textContent = byPeriods() && m > 1 && Number.isFinite(rate) && $('pRate').value.trim()
     ? `= ${fmtRate(rate / 100 / m)} a ${PERIOD_WORDS[$('pPeriod').value]}`
@@ -344,7 +322,7 @@ function readInputs() {
   const valuation = $('pValuation').value;
   if (timing === 'dates' && !isIsoDate(valuation)) throw new Error('Enter a valuation date.');
   const solve = solving() ? 'irr' : 'pv';
-  const rate = parseNumber($('pRate').value.replace(/[−–]/g, '-'));
+  const rate = parseSigned($('pRate').value);
   if (solve === 'pv' && (!$('pRate').value.trim() || !Number.isFinite(rate))) throw new Error('Enter a discount rate, e.g. 5 for 5% p.a.');
   return {
     solve, timing, periodLength: $('pPeriod').value, valuation, rate, compounding: $('pCompounding').value, basis: $('pBasis').value,
@@ -488,7 +466,7 @@ function readQuery() {
   if (basis) $('pBasis').value = basis;
   const periods = q.get('tm') === 'p';
   if (periods) $('pTiming').value = 'periods';
-  if (q.get('pl') in PERIOD_LENGTHS) $('pPeriod').value = q.get('pl');
+  if (Object.hasOwn(PERIOD_LENGTHS, q.get('pl') ?? '')) $('pPeriod').value = q.get('pl');
   const isPeriod = (x) => /^\d+$/.test(x);
   const okWhen = (x) => (periods ? isPeriod(x) : isIsoDate(x));
   const okAmount = (x) => Number.isFinite(Number(x)) && Number(x) !== 0;
@@ -504,7 +482,7 @@ function readQuery() {
   }
   for (const rf of q.getAll('rf')) {
     const [when, amount, every, times, ...label] = rf.split(',');
-    if (!okWhen(when) || !okAmount(amount) || !(periods || every in REPEAT_MONTHS)) continue;
+    if (!okWhen(when) || !okAmount(amount) || !(periods || Object.hasOwn(REPEAT_MONTHS, every ?? ''))) continue;
     const n = Math.min(Math.max(Number(times) || 12, 1), MAX_REPEATS);
     if (periods) periodFlows.push({ period: Number(when), amount: Number(amount), label: label.join(','), times: n });
     else addFlowRow(when, Number(amount), label.join(','), { every, times: n });

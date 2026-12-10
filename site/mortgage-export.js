@@ -1,6 +1,7 @@
 // PDF and Excel exports for the Mortgage tab. Libraries are passed in (browser vendor builds or npm packages in tests).
 
 import { pdfDisclaimer, DISCLAIMER_WITH_TERMS } from './disclaimer.js?v=__BUILD__';
+import { excelSerial } from './shared.js?v=__BUILD__';
 
 const MARGIN = 40;
 const MUTED = [90, 90, 90];
@@ -125,10 +126,7 @@ export function buildMortgagePdf({ jsPDF, autoTable }, m, ctx) {
 const MONEY = '#,##0.00';
 const DATE = 'dd-mmm-yyyy';
 const PCT = '0.000%';
-const serial = (iso) => {
-  const [y, m, d] = iso.split('-').map(Number);
-  return (Date.UTC(y, m - 1, d) - Date.UTC(1899, 11, 30)) / 86_400_000;
-};
+const serial = excelSerial;
 const cell = (v) => (v && typeof v === 'object' ? v : { t: typeof v === 'number' ? 'n' : 's', v: v ?? '' });
 
 /**

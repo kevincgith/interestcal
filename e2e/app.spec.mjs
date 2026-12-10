@@ -574,15 +574,44 @@ test('saved calculations export to a file and import back, skipping ones already
   await expect(page.locator('#savedList li')).toHaveCount(3);
 });
 
-test('header shows the refresh time in HKT when the rate files have one', async ({ page }) => {
-  for (const file of ['rates.json', 'prime-rates.json', 'us-prime-rates.json']) {
-    // Read the real file from disk (not through the test server, which can lag when every test runs at once)
-    const json = JSON.parse(await (await import('node:fs/promises')).readFile(new URL(`../site/${file}`, import.meta.url), 'utf8'));
-    await page.route(`**/${file}*`, (route) =>
-      route.fulfill({ json: { ...json, checkedAt: '2026-10-04', checkedTime: file === 'rates.json' ? '17:44' : '17:43' } }));
-  }
+test('header shows the refresh time in HKT from checked.json, or the date the rates changed without it', async ({ page }) => {
+  // checked.json is deployed with the site, not committed: the check time of each file
+  const at = (time) => ({ checkedAt: '2026-10-04', checkedTime: time });
+  await page.route('**/checked.json*', (route) =>
+    route.fulfill({ json: { 'rates.json': at('17:44'), 'prime-rates.json': at('17:43'), 'us-prime-rates.json': at('17:43') } }));
   await page.goto('./');
   await expect(page.locator('#asAt')).toHaveText('Rates updated as at 04-Oct-2026 17:44 HKT');
+
+  await page.route('**/checked.json*', (route) => route.fulfill({ status: 404, body: '' }));
+  await page.reload();
+  await expect(page.locator('#asAt')).toContainText('Rates updated as at');
+  await expect(page.locator('#asAt')).not.toContainText('HKT');
+});
+
+test('a principal of 0 or less is refused', async ({ page }) => {
+  for (const p of ['-1000000', '0']) {
+    await page.goto(`?src=judgment&p=${p}&from=2026-01-01&to=2026-06-30`);
+    await expect(page.locator('#error')).toHaveText('Please enter a principal amount above 0.');
+    await expect(page.locator('#results')).toBeHidden();
+  }
+});
+
+test('daily compounding: the payment order is hidden and payments go to principal', async ({ page }) => {
+  await page.goto('?src=fixed&rate=8&p=100000&from=2026-01-01&to=2026-07-01&pay=2026-04-01:5000&incl=0&comp=daily');
+  await expect(page.locator('#outstandingLine')).toContainText('Payments applied to principal (interest joins the principal as it accrues).');
+  await expect(page.locator('#allocationField')).toBeHidden();
+  await page.locator('#compounding input[value="simple"]').check();
+  await expect(page.locator('#allocationField')).toBeVisible();
+});
+
+test('opening the Interest tab loads no HIBOR history (only the newest fixings)', async ({ page }) => {
+  const files = [];
+  page.on('request', (req) => files.push(new URL(req.url()).pathname));
+  await page.goto('./');
+  await expect(page.locator('#totalInterest')).not.toHaveText('');
+  expect(files).toContain('/hibor-latest.json');
+  expect(files).not.toContain('/hibor.json');
+  expect(files).not.toContain('/hibor-3m.json');
 });
 
 test('Combined rows: quarters at the same republished judgment rate become one row, with the reason', async ({ page }) => {

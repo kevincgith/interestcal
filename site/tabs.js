@@ -9,6 +9,15 @@ let current = TABS.includes(asked) ? asked : 'interest';
 
 export const activeTab = () => current;
 
+// Work a tab does the first time it is opened (loading its data, the first calculation), so a page opened on one tab
+// doesn't fetch every other tab's data too
+const onFirstShow = {};
+/** Run fn when the tab is first shown: now if it is showing, else when the user opens it */
+export function whenShown(name, fn) {
+  if (current === name) fn();
+  else (onFirstShow[name] ??= []).push(fn);
+}
+
 /** A tab reports its current link (e.g. "?src=prime&p=..."), used when switching back to it */
 export function registerQuery(name, fn) {
   queries[name] = fn;
@@ -26,6 +35,9 @@ function show(name) {
     document.getElementById(`tab-${t}`).tabIndex = selected ? 0 : -1;
     document.getElementById(`panel-${t}`).hidden = !selected;
   }
+  const pending = onFirstShow[name] ?? [];
+  delete onFirstShow[name];
+  pending.forEach((fn) => fn());
 }
 
 function select(name) {

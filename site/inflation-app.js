@@ -1,9 +1,12 @@
 // Inflation tab: an amount In one time (a year, a month or now) and what it's Worth in another, either way round
-// (HK$100 in 2000 is worth HK$156.28 now; HK$100 now was worth HK$63.99 in 2000), worked out as you type, by the HK
+// (HK$100 in 2000 is worth HK$156.28 now; HK$100 now was worth HK$63.99 in 2000), worked out on Calculate, by the HK
 // Composite CPI, plus the yearly and monthly inflation history (C&SD table 510-60001, refreshed daily into cpi.json).
 import { adjustForInflation, cpiPoint, isBefore, monthName } from './inflation.js?v=__BUILD__';
 import { renderRateChart } from './rate-chart.js?v=__BUILD__';
-import { $, money, fmtDate, parseNumber, row, copyLink, flash, autoFitText, segValue, wireSteppers } from './shared.js?v=__BUILD__';
+import {
+  $, money, fmtDate, parseNumber, row, copyLink, flash, autoFitText, segValue, wireSteppers, fetchData,
+  todayIso, wireReportDownloads, staleSwitch, errorBox, formatOnBlur,
+} from './shared.js?v=__BUILD__';
 import { saveCalculation, recordRecent } from './saved.js?v=__BUILD__';
 import { activeTab, registerQuery } from './tabs.js?v=__BUILD__';
 
@@ -17,10 +20,7 @@ const pct = (f, dp = 1) => `${f < 0 ? '−' : f > 0 ? '+' : ''}${Math.abs(f * 10
 const published = (x) => (x == null ? '–' : `${x < 0 ? '−' : ''}${Math.abs(x).toFixed(1)}%`);
 const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
-function showError(msg) {
-  $('iError').textContent = msg;
-  $('iError').hidden = !msg;
-}
+const showError = errorBox('iError');
 
 // ---- Pickers: "In" (the amount's time) and "Worth in" (the answer's), each Now or a year (typed, or − and +), and in
 // Month mode a month next to the year. Either can be the earlier one: the direction comes from the two choices.
@@ -159,12 +159,7 @@ function calculate({ record = false } = {}) {
   if (record) recordRecent({ tab: 'inflation', query: lastQuery, title: titleFor(last) });
 }
 
-function setStale(stale) {
-  $('iResults').classList.toggle('stale', stale);
-  $('iStale').hidden = !stale;
-  $('iSave').disabled = stale; // Save would keep the old result: off until Calculate is pressed
-  $('iSave').title = stale ? 'Inputs changed: press Calculate first' : '';
-}
+const setStale = staleSwitch('iResults', 'iStale', ['iPdf', 'iXlsx', 'iSave']);
 function inputsChanged() {
   markShortcuts();
   if (last) setStale(true);
@@ -192,10 +187,7 @@ wireSteppers($('iform'), () => {
 });
 $('iform').addEventListener('input', inputsChanged);
 $('iform').addEventListener('change', inputsChanged);
-$('iAmount').addEventListener('blur', () => {
-  const n = parseNumber($('iAmount').value);
-  if ($('iAmount').value.trim() && Number.isFinite(n)) $('iAmount').value = money.format(n);
-});
+formatOnBlur($('iAmount'));
 
 const yearsText = (y) => {
   const r = Math.round(y * 10) / 10;
@@ -260,6 +252,35 @@ $('iSave').addEventListener('click', () => {
   flash($('iShareStatus'), ok ? 'Saved below' : 'This browser won’t save data here');
 });
 
+// ---- Downloads (PDF, Excel) ----
+
+function inflationReport(r) {
+  const { amountAt, answerAt } = ends(r);
+  const money2 = (n) => ({ v: n, text: money.format(n), z: '#,##0.00' });
+  return {
+    title: 'Inflation',
+    inputs: [
+      ['Amount (HK$)', money2(r.amount)],
+      ['Amount at', amountAt],
+      ['Worth', answerAt],
+      ['Calculated on', fmtDate(todayIso())],
+    ],
+    results: [
+      [`Worth ${answerAt} (HK$)`, money2(r.value)],
+      ['Total change in prices', pct(r.change)],
+      ['Average a year', `${pct(r.annual, 2)} over ${yearsText(r.years)}`],
+      ['Composite CPI', `${r.fromIndex.toFixed(1)} (${r.fromPoint.label}) → ${r.toIndex.toFixed(1)} (${r.toPoint.label})`],
+    ],
+    lines: [$('iSentence').textContent, `Source: Census and Statistics Department, table 510-60001 (${cpi.source}).`],
+  };
+}
+wireReportDownloads({
+  pdf: $('iPdf'), xlsx: $('iXlsx'),
+  report: () => last && inflationReport(last),
+  name: (ext) => `inflation_${String(last.from).replace('now', cpi.latest)}_to_${String(last.to).replace('now', cpi.latest)}.${ext}`,
+  onError: showError,
+});
+
 // ---- Defaults: HK$100 in 2000, worth now ----
 
 function setDefaults() {
@@ -289,7 +310,7 @@ document.querySelectorAll('[data-irange]').forEach((b) =>
   }),
 );
 $('iChartCard').addEventListener('toggle', () => $('iChartCard').open && drawChart());
-window.addEventListener('resize', () => activeTab() === 'inflation' && $('iChartCard').open && drawChart());
+
 document.getElementById('tab-inflation').addEventListener('click', () => cpi && $('iChartCard').open && drawChart());
 
 // ---- Price level: the monthly index rebased so the chosen start month = 100, up to the latest month ----
@@ -337,7 +358,16 @@ $('iBaseYear').addEventListener('change', () => {
 });
 $('iBaseMonth').addEventListener('change', drawIndexChart);
 $('iIndexCard').addEventListener('toggle', () => $('iIndexCard').open && drawIndexChart());
-window.addEventListener('resize', () => activeTab() === 'inflation' && $('iIndexCard').open && drawIndexChart());
+// Redraw both charts to the new width once resizing pauses (as on the Mortgage tab)
+let resizeTimer;
+window.addEventListener('resize', () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => {
+    if (activeTab() !== 'inflation' || !cpi) return;
+    if ($('iChartCard').open) drawChart();
+    if ($('iIndexCard').open) drawIndexChart();
+  }, 150);
+});
 document.getElementById('tab-inflation').addEventListener('click', () => cpi && $('iIndexCard').open && drawIndexChart());
 
 function renderHistory() {
@@ -349,7 +379,7 @@ function renderHistory() {
   $('iSource').replaceChildren(
     'Source: Composite Consumer Price Index, ',
     Object.assign(document.createElement('a'), { href: cpi.source, target: '_blank', rel: 'noopener', textContent: 'Census and Statistics Department table 510-60001' }),
-    ` (${cpi.base}), latest ${monthName(cpi.latest)}, checked ${fmtDate(cpi.checkedAt)}. ` +
+    ` (${cpi.base}), latest ${monthName(cpi.latest)}, checked ${fmtDate(cpi.checkedAt ?? cpi.updatedAt)}. ` +
       'Inflation rates are C&SD’s published figures; before October 2020 they were worked out on the index base in use at the time, ' +
       'so they can differ slightly from changes in today’s index, which is published to 1 decimal place.',
   );
@@ -368,9 +398,7 @@ function renderHistory() {
 // ---- Start ----
 
 async function load() {
-  const res = await fetch('cpi.json', { cache: 'no-cache' });
-  if (!res.ok) throw new Error(`Could not load the CPI figures (HTTP ${res.status})`);
-  cpi = await res.json();
+  cpi = await fetchData('cpi.json');
   fillPickers();
   setDefaults();
   readQuery();

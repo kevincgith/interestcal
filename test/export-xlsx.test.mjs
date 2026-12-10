@@ -204,3 +204,13 @@ test('Excel: with both dates counted, rows show the last day counted and days = 
   assert.ok(days, 'days formula B-A+1');
   assert.equal(days.v, 90);
 });
+
+test('Excel export: US prime states its spread; with a rate switch there is no single spread line', () => {
+  const r = calculateInterest({ principal: 100000, start: '2025-10-01', end: '2025-11-10', rates: prime, spread: 1 });
+  const us = roundTrip(r, prime, 'usprime');
+  assert.equal(us.rows('Calculation')[findRow(us.rows('Calculation'), 'Spread over prime (% p.a.)')][1], 1);
+  // On the page a switch sets the calculation's spread to 0 (each row has its own) and keeps the entered one as spreadA
+  const sw = roundTrip({ ...r, spread: 0, spreadA: 1, switch: { date: '2025-10-20', source: 'judgment' } }, prime, 'prime');
+  assert.equal(findRow(sw.rows('Calculation'), 'Spread over prime (% p.a.)'), -1);
+  assert.equal(sw.rows('Rates').find((x) => x[0] === 'Note'), undefined);
+});

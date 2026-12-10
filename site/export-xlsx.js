@@ -6,21 +6,13 @@
 // Sheet 2 "Rates": the rate source URL and the rates used in this calculation.
 
 import { DISCLAIMER_WITH_TERMS } from './disclaimer.js?v=__BUILD__';
+import { excelSerial, fmtDate } from './shared.js?v=__BUILD__';
 
 const MONEY = '#,##0.00';
 const DATE = 'dd-mmm-yyyy';
 const PCT = '0.000%';
 
-// "YYYY-MM-DD" -> Excel serial date (1900 system), computed in UTC so no timezone drift
-const serial = (iso) => {
-  const [y, m, d] = iso.split('-').map(Number);
-  return (Date.UTC(y, m - 1, d) - Date.UTC(1899, 11, 30)) / 86_400_000;
-};
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-const fmtDate = (iso) => {
-  const [y, m, d] = iso.split('-');
-  return `${d}-${MONTHS[Number(m) - 1]}-${y}`;
-};
+const serial = excelSerial;
 // 8.107 / 100 = 0.08106999999999999; tidy so Excel shows the exact published value
 const tidy = (x) => Number(x.toFixed(10));
 
@@ -69,7 +61,11 @@ export function buildWorkbook(XLSX, r, ctx) {
     [],
     ['Rate basis', ctx.rateBasis],
   ];
-  if (r.source === 'prime') rows.push(['Spread over prime (% p.a.)', num(r.spread)]);
+  // The spread entered for a prime rate (HSBC or US). With a rate switch each row carries its own spread, and the
+  // rate basis line above names both rates, so there is no single spread to state.
+  const spread = r.spreadA ?? r.spread;
+  const spreadOverPrime = (r.source === 'prime' || r.source === 'usprime') && !r.switch;
+  if (spreadOverPrime) rows.push(['Spread over prime (% p.a.)', num(spread)]);
   rows.push(['Day count basis', ctx.dayCount]);
   rows.push(['Days counted', r.inclusive ? 'End date included' : 'End date not included']);
   rows.push(['Rounding', ctx.rounding]);
@@ -245,8 +241,8 @@ export function buildWorkbook(XLSX, r, ctx) {
     rateRows.push(['Cross-check', ctx.crossCheck.summary], ['', hyperlink(ctx.crossCheck.source)]);
     ctx.crossCheck.notes.forEach((note) => rateRows.push(['', note]));
   }
-  if (r.source === 'prime') {
-    rateRows.push(['Note', `A spread of ${r.spread}% p.a. is added to these rates in the calculation.`]);
+  if (spreadOverPrime && spread) {
+    rateRows.push(['Note', `A spread of ${spread}% p.a. is added to these rates in the calculation.`]);
   }
   // Rates added from HSBC (not yet in the HKMA table) are labelled in a Source column
   // Label each rate: its kind after a rate switch, or HKMA/HSBC for prime rates

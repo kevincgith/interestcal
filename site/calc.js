@@ -106,7 +106,7 @@ export function calculateInterest({
   compoundDates = 'start',
   capitaliseOn = [],
 }) {
-  if (!Number.isFinite(principal)) throw new Error('Principal must be a number');
+  if (!(Number.isFinite(principal) && principal > 0)) throw new Error('Principal must be more than 0');
   const loanStart = toDay(start);
   const loanEnd = toDay(end);
   if (loanEnd < loanStart) throw new Error('End date cannot be earlier than start date');

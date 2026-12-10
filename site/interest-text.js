@@ -97,6 +97,13 @@ export const ALLOCATIONS = {
   principal: 'Principal first, then interest',
 };
 
+// Daily / continuous compounding: interest joins the principal as it accrues, so there is never unpaid interest for a
+// payment to go to first, and the payment order setting doesn't apply
+export const accruesIntoPrincipal = (compounding) => compounding === 'daily' || compounding === 'continuous';
+/** How payments were applied, e.g. "Interest first, then principal" */
+export const allocationText = (r) =>
+  accruesIntoPrincipal(r.compounding) ? 'To principal (interest joins the principal as it accrues)' : ALLOCATIONS[r.allocation];
+
 export const ROUNDINGS = {
   total: 'Round the total only (rows added unrounded)',
   period: 'Round each row to cents, then add',

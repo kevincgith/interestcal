@@ -50,7 +50,8 @@ function evaluate(ws, ref, seen = new Set()) {
     .replace(/\$?([A-Z])\$?(\d+)/g, (_, col, row) => `(${val(`${col}${row}`)})`)
     .replace(/\^/g, '**')
     .replace(/EXP\(/g, 'Math.exp(')
-    .replace(/ROUND\(([^,]+),2\)/g, 'Math.round(($1)*100)/100');
+    .replace(/ROUND\(([^,]+),2\)/g, 'Math.round(($1)*100)/100')
+    .replace(/^IF\(([^,]+),([^,]+),(.+)\)$/, '(($1)?($2):($3))');
   return Function(`return (${js});`)();
 }
 
@@ -128,4 +129,15 @@ test('PDF export, periods: T0 / T+n instead of dates', () => {
   const res = { ...presentValue({ timing: 'periods', periodLength: 'year', rate: 10, flows: [{ period: 0, amount: -100 }, { period: 2, amount: 121 }] }), currency: 'HK$' };
   const pdf = buildPvPdf({ jsPDF, autoTable }, res, ctx(res)).output();
   for (const s of ['Period', 'T0', 'T+2']) assert.ok(pdf.includes(`(${s})`), s);
+});
+
+test('Excel export: a simple-discounted cash flow before the valuation date is grown forward, as on the page', () => {
+  const res = { ...presentValue({ valuation: '2026-01-01', rate: 10, compounding: 'simple', flows: [{ date: '2025-01-01', amount: 100 }, { date: '2027-01-01', amount: 100 }] }), currency: 'HK$' };
+  const wb = buildPvWorkbook(XLSX, res, { inputs: [], lines: [] });
+  const ws = XLSX.read(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }), { type: 'buffer', cellFormula: true }).Sheets['Present value'];
+  const rows = XLSX.utils.sheet_to_json(ws, { header: 1 });
+  const first = rows.findIndex((r) => r[0] === 'Date') + 2;
+  assert.match(ws[`F${first}`].f, /^IF\(/);
+  assert.ok(Math.abs(evaluate(ws, `F${first}`) - 1.1) < 1e-12); // 1 + 10% x 1 year
+  assert.ok(Math.abs(evaluate(ws, `F${first + 1}`) - 1 / 1.1) < 1e-12);
 });

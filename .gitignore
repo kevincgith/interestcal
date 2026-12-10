@@ -7,3 +7,6 @@ playwright-report/
 
 # Private notes, kept on this Mac only
 PRIVATE-*.md
+
+# Check times, deployed with the site but not committed (scripts/fetch-rates.mjs)
+site/checked.json

@@ -1,12 +1,13 @@
 // Cash flows on the Interest tab: rows of date + amount for payments received, and date + amount + description for
 // principal added later. The rows live in the collapsible "Cash flows" pane.
-import { $, money, parseNumber } from './shared.js?v=__BUILD__';
+import { $, money, parseNumber, formatOnBlur } from './shared.js?v=__BUILD__';
 
-const hooks = { onChange: () => {}, currency: () => 'HK$' };
+const hooks = { onChange: () => {}, currency: () => 'HK$', allocationApplies: () => true };
 
 /**
- * @param {{ onChange: () => void, currency: () => string }} opts  onChange: a row was added or removed; currency: the
- *   symbol for the amount boxes' placeholder
+ * @param {{ onChange: () => void, currency: () => string, allocationApplies: () => boolean }} opts  onChange: a row was
+ *   added or removed; currency: the symbol for the amount boxes' placeholder; allocationApplies: whether the payment
+ *   order setting means anything (not with daily / continuous compounding)
  */
 export function setupCashFlows(opts) {
   Object.assign(hooks, opts);
@@ -43,10 +44,7 @@ export function addEventRow(kind, date = '', amount = '', label = '') {
   a.inputMode = 'decimal';
   a.autocomplete = 'off';
   a.placeholder = hooks.currency() ? `Amount (${hooks.currency()})` : 'Amount';
-  a.addEventListener('blur', () => {
-    const n = parseNumber(a.value);
-    if (a.value.trim() && Number.isFinite(n)) a.value = money.format(n);
-  });
+  formatOnBlur(a);
   const remove = document.createElement('button');
   remove.type = 'button';
   remove.className = 'secondary remove';
@@ -72,7 +70,7 @@ export function addEventRow(kind, date = '', amount = '', label = '') {
 export function updatePaymentFields() {
   const payments = $('paymentRows').children.length;
   const added = $('additionRows').children.length;
-  $('allocationField').hidden = !payments;
+  $('allocationField').hidden = !payments || !hooks.allocationApplies();
   // Cash flows heading: what's inside while it's collapsed, e.g. "(1 principal added, 2 payments)"
   const parts = [
     added && `${added} principal added`,
