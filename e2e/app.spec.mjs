@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { downloadAs } from './helpers.mjs';
+import { downloadAs, primeAsOf } from './helpers.mjs';
 
 const WORKBOOK = '?src=judgment&p=135436.48&from=2025-11-24&to=2026-04-20&basis=act%2Fact&round=total&incl=0';
 
@@ -164,6 +164,7 @@ test('fixed rate has +/- buttons that stop at 0', async ({ page }) => {
 });
 
 test('prime cross-check line carries a tick; column headers are left-aligned', async ({ page }) => {
+  await primeAsOf(page, '2026-11-30'); // when the HKMA table and HSBC agreed
   await page.goto('?src=prime&p=1000000&from=2026-01-01&to=2026-09-30&spread=1&incl=0');
   await page.locator('#rateCard summary').click();
   await expect(page.locator('#rateSource p.checked')).toHaveText(/^✓ Cross-checked daily against HSBC’s official prime rate page: matches\.$/);

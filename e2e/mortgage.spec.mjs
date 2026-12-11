@@ -1,5 +1,8 @@
 import { test, expect } from '@playwright/test';
-import { downloadAs } from './helpers.mjs';
+import { downloadAs, primeAsOf } from './helpers.mjs';
+
+// Prime 5% (from 31-Oct-2025), whatever the live data says now: the figures below are worked out at it
+const PRIME_5 = (page) => primeAsOf(page, '2026-11-30');
 
 const FIXED = '?tab=mortgage&mt=fixed&fx=3&price=1000000&ltv=100&yrs=30&from=2026-01-15';
 
@@ -43,6 +46,7 @@ test('extra repayment: saves interest, ends sooner, goes into the link', async (
 });
 
 test('HIBOR-based: the lower of H + margin and P - cap; future resets use the entered HIBOR', async ({ page }) => {
+  await PRIME_5(page);
   // A drawdown after the HIBOR history ends, so every reset uses the entered current HIBOR
   await page.goto('?tab=mortgage&mt=hibor&h=2.85&mg=1.3&cap=1.75&price=8000000&ltv=70&yrs=30&from=2035-01-15');
   await expect(page.locator('#mRateLine')).toContainText('Rate at drawdown: 3.250% p.a.');
@@ -170,6 +174,7 @@ test('3-month HIBOR still resets at every monthly due date, using 3-month fixing
 });
 
 test('HIBOR plans show the cap (prime - x%) for each due date; other plans do not', async ({ page }) => {
+  await PRIME_5(page);
   await page.goto('?tab=mortgage&mt=hibor&h=2.85&mg=1.3&cap=1.75&price=8000000&yrs=30&from=2035-01-15');
   await expect(page.getByRole('columnheader', { name: 'Cap' })).toBeVisible();
   const cells = page.locator('#mSchedule tr').first().locator('td');
@@ -192,6 +197,7 @@ test('compare plans: all three plans for the same loan, lowest net cost marked',
 });
 
 test('cash rebate: lowers the effective rate and can make a plan the cheapest', async ({ page }) => {
+  await PRIME_5(page);
   await page.goto('?tab=mortgage&mt=prime&disc=1.75&fx=3&rbp=6&price=1000000&ltv=100&yrs=30&from=2035-01-15');
   await expect(page.locator('#mSavedLine')).toContainText('Cash rebate HK$60,000.00 (6.00% of the loan): effective rate');
   const prime = page.locator('#mCompare tr').nth(1);
