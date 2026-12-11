@@ -10,7 +10,7 @@ test('opens with sample inputs, calculates, and shows the rates date', async ({ 
   await expect(page.locator('#principal')).toHaveValue('1,000,000.00');
   await expect(total(page)).not.toHaveText('');
   // One date when every source was checked the same day, otherwise one per source
-  await expect(page.locator('#asAt')).toHaveText(/^Rates updated as at(:.* )? \d{2}-[A-Z][a-z]{2}-\d{4}/);
+  await expect(page.locator('#asAt')).toHaveText(/^Rates updated as at:? .*\d{2}-[A-Z][a-z]{2}-\d{4}/);
   await expect(page.locator('#error')).toBeHidden();
 });
 
